@@ -49,7 +49,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export function chainOf(cfg: Config) {
   return {
     id: cfg.chainId,
-    name: cfg.chainId === 31337 ? "Local (Anvil)" : cfg.chainId === 84532 ? "Base Sepolia" : `Chain ${cfg.chainId}`,
+    name: ({ 31337: "Local (Anvil)", 84532: "Base Sepolia", 11155111: "Sepolia", 8453: "Base", 1: "Ethereum" } as Record<number, string>)[cfg.chainId] ?? `Chain ${cfg.chainId}`,
     nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
     rpcUrls: { default: { http: [cfg.rpc] } },
   } as const;

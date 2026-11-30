@@ -1,0 +1,19 @@
+{
+  "chainId": 11155111,
+  "rpc": "https://ethereum-sepolia-rpc.publicnode.com",
+  "factory": "0x7656dba9c3025aacf247db5933c296a8f4de73e3",
+  "dex": "0x5a31e3a5ae1491ebb5cd2c8b8d1d6538919db11c",
+  "tokens": {
+    "USDC": {
+      "symbol": "USDC",
+      "address": "0x540e19554b06fc4dd83007cf742ec57b1a131824",
+      "decimals": 6
+    },
+    "WETH": {
+      "symbol": "WETH",
+      "address": "0xab03859ca89ac604006309ad734150fdd8968ade",
+      "decimals": 18
+    }
+  },
+  "deployedAt": 12241269
+}

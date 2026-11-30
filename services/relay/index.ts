@@ -38,7 +38,8 @@ const id32 = (v: string) => {
 app.get("/health", (c) => send(c, { ok: true }));
 
 // Testnet only: give a new owner a little gas so they can create a wallet and sign grants without a faucet.
-const GAS_DRIP = dep.chainId === 84532 ? parseEther(process.env.KS_GAS_DRIP ?? "0.0005") : 0n;
+// Free test gas for new owners on the public testnets only (Base Sepolia, Ethereum Sepolia); never on a mainnet.
+const GAS_DRIP = [84532, 11155111].includes(dep.chainId) ? parseEther(process.env.KS_GAS_DRIP ?? "0.0005") : 0n;
 const dripped = new Map<string, number>();
 app.post("/v1/gas", async (c) => {
   if (GAS_DRIP === 0n) throw new ClientError("gas drip is only available on testnet");

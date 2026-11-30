@@ -202,20 +202,26 @@ export function agentState(a: Agent): [string, ToneT] {
   return ["Active", "ok"];
 }
 
+/** The chain's block explorer, where there is one: Ethereum (1), Sepolia (11155111), Base (8453), Base Sepolia (84532). */
+const EXPLORERS: Record<number, string> = {
+  1: "https://etherscan.io",
+  11155111: "https://sepolia.etherscan.io",
+  8453: "https://basescan.org",
+  84532: "https://sepolia.basescan.org",
+};
 /** The chain's block explorer page for a transaction, where there is one. */
 export function explorerTx(cfg: Config, hash: string) {
-  if (cfg.chainId === 84532) return `https://sepolia.basescan.org/tx/${hash}`;
-  if (cfg.chainId === 8453) return `https://basescan.org/tx/${hash}`;
-  return null;
+  const base = EXPLORERS[cfg.chainId];
+  return base ? `${base}/tx/${hash}` : null;
 }
 /** The chain's block explorer page for an address, where there is one. */
 export function explorerAddress(cfg: Config, address: string) {
-  if (cfg.chainId === 84532) return `https://sepolia.basescan.org/address/${address}`;
-  if (cfg.chainId === 8453) return `https://basescan.org/address/${address}`;
-  return null;
+  const base = EXPLORERS[cfg.chainId];
+  return base ? `${base}/address/${address}` : null;
 }
 /** The network in a word, for the rail's tag (its title gives the full name). */
-export const netName = (cfg: Config) => (cfg.chainId === 31337 ? "Local" : cfg.chainId === 84532 ? "Testnet" : cfg.chainId === 8453 ? "Base" : `Chain ${cfg.chainId}`);
+const NET_WORD: Record<number, string> = { 31337: "Local", 84532: "Testnet", 11155111: "Testnet", 8453: "Base", 1: "Ethereum" };
+export const netName = (cfg: Config) => NET_WORD[cfg.chainId] ?? `Chain ${cfg.chainId}`;
 
 export const dayKey = (t: number) => new Date(t * 1000).toDateString();
 export function dayLabel(t: number) {
