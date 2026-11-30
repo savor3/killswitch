@@ -15,7 +15,7 @@ The contracts, the relay with its guardian, AI review and bypass indexer, the vi
 
 ## 2. Test network
 
-Deployed on Base Sepolia. Owners connect a real MetaMask and grant agents from templates, and a public demo shows attacks failing against test funds: the first test against real block times, public RPCs and wallets we don't control.
+Deployed on Sepolia. Owners connect a real MetaMask and grant agents from templates, and a public demo shows attacks failing against test funds: the first test against real block times, public RPCs and wallets we don't control.
 
 **Exit:** the attack scenarios pass on a public network, and the indexer reliably catches operations sent around the relay.
 
@@ -51,4 +51,4 @@ Porting `_run()` to an ERC-7579 validator and hook, so Killswitch limits can run
 
 ## The token
 
-The $KILL token has its own order of steps, starting at TGE on December 9, 2026: guardian staking on the test network, a blocklist registry on the test network, an external audit of the token, staking and registry contracts, then bonds, slashing and fees on mainnet. See [the $KILL token](/docs/token).
+The $KILL token has its own order of steps, starting at TGE: guardian staking on the test network, a blocklist registry on the test network, an external audit of the token, staking and registry contracts, then bonds, slashing and fees on mainnet. See [the $KILL token](/docs/token).

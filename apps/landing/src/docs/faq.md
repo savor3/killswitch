@@ -29,7 +29,7 @@ The owner can do anything by design, as with any wallet you hold yourself, so pr
 
 ## Which wallets and chains work?
 
-Any browser wallet that speaks the standard (MetaMask, Coinbase Wallet, Rabby and others) can be the owner, and so can a multisig. The contracts run on any EVM chain without code changes; the hosted test network is Base Sepolia, and mainnet is planned on Base.
+Any browser wallet that speaks the standard (MetaMask, Coinbase Wallet, Rabby and others) can be the owner, and so can a multisig. The contracts run on any EVM chain without code changes; the hosted test network is Sepolia, and mainnet is planned on Ethereum.
 
 ## Do I need $KILL?
 

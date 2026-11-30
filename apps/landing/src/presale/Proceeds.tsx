@@ -1,5 +1,5 @@
-// What the $250,000 pays for (whitepaper v1.1 table 15.5): a bar of 100 squares, one for each percent, coloured
-// by use. Pointing at a use picks out its squares.
+// What the hard cap pays for (config.ts PRESALE.target; the shares are whitepaper v1.1 table 15.5's): a bar of
+// 100 squares, one for each percent, coloured by use. Pointing at a use picks out its squares.
 import { useState, type CSSProperties } from "react";
 import { PRESALE } from "../config";
 import { usd } from "../lib/presale";

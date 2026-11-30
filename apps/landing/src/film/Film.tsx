@@ -358,7 +358,7 @@ function S1({ t }: { t: number }) {
               </Btn>
             </div>
             <p className="muted" style={{ margin: "22px 0 0", textAlign: "center", fontSize: 21 }}>
-              You’ll sign once with your wallet on Base Sepolia.
+              You’ll sign once with your wallet on Sepolia.
             </p>
           </div>
         </div>
@@ -439,7 +439,7 @@ function S2({ t }: { t: number }) {
           ))}
           <div className="tx" style={appear(t, tDone)}>
             <span className="muted">
-              Transaction <span className="mono" style={{ color: "#0a0a0a" }}>0x3f8a…12c4</span> on Base Sepolia
+              Transaction <span className="mono" style={{ color: "#0a0a0a" }}>0x3f8a…12c4</span> on Sepolia
             </span>
             <div className="spend">
               <div className="spend-h">

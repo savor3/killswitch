@@ -20,7 +20,7 @@ None of the four is live at the token generation event (TGE). No vote can reach 
 
 ## Supply
 
-$KILL is an ERC-20 token on Base, with a fixed supply of 1,000,000,000. The token contract has no mint function, so none can be made after TGE.
+$KILL is an ERC-20 token on Ethereum, with a fixed supply of 1,000,000,000. The token contract has no mint function, so none can be made after TGE.
 
 | Allocation | Share | Unlock |
 |---|---|---|
@@ -33,8 +33,8 @@ $KILL is an ERC-20 token on Base, with a fixed supply of 1,000,000,000. The toke
 
 ## The pre-sale
 
-100,000,000 $KILL, a tenth of the supply, at $0.0025 each, opening on Thursday, December 3, 2026 at 15:00 UTC, with a hard cap of $250,000. Every pre-sale token unlocks at TGE on Wednesday, December 9, 2026. The sale runs on an established launch platform, not on a contract of ours, and its limits and eligibility are set in the sale terms published before it opens.
+100,000,000 $KILL, a tenth of the supply, at $0.001 each, with a hard cap of $100,000. The opening date will be announced on the pre-sale page before the sale opens. Every pre-sale token unlocks at TGE. The sale runs on an established launch platform, not on a contract of ours, and its limits and eligibility are set in the sale terms published before it opens.
 
-[See the pre-sale page](/presale) for the countdown, the price, who has committed and the use of proceeds, and read chapter 15 of the [whitepaper](/killswitch-whitepaper.pdf) for the full design.
+[See the pre-sale page](/presale) for the opening, the price, who has committed and the use of proceeds, and read chapter 15 of the [whitepaper](/killswitch-whitepaper.pdf) for the design. (Whitepaper v1.1 still gives the earlier terms, $250,000 at $0.0025 on Base with dates; this page has the current ones.)
 
 $KILL is a utility token for the guardian network. Nothing here is financial advice or a promise of price or profit.

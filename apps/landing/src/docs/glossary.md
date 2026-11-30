@@ -27,4 +27,4 @@ description: The words the Killswitch docs, web app and contract use, from agent
 | MCP | Model Context Protocol. The Killswitch server's tools are `wallet_status`, `wallet_send` and `wallet_swap`. |
 | KMS, TEE | Key management services and trusted execution environments: the planned home of the guardian, relayer and hosted agent keys. |
 | ERC-4337, ERC-7579 | Account abstraction and modular-account standards. Killswitch uses a standalone contract whose logic ports to an ERC-7579 validator and hook. |
-| TGE | Token generation event: the day the $KILL contract is deployed and pre-sale tokens become claimable, December 9, 2026. |
+| TGE | Token generation event: the day the $KILL contract is deployed on Ethereum and pre-sale tokens become claimable. The date is to be announced. |

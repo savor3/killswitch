@@ -49,8 +49,8 @@ const Shield = () => (
   </svg>
 );
 
-function Countdown({ now }: { now: number }) {
-  const left = Math.max(0, OPENS - now);
+function Countdown({ now, opens }: { now: number; opens: number }) {
+  const left = Math.max(0, opens - now);
   const d = Math.floor(left / 86_400_000);
   const h = Math.floor(left / 3_600_000) % 24;
   const m = Math.floor(left / 60_000) % 60;
@@ -204,11 +204,13 @@ export function BuyCard({ now, phase, committed, feed }: { now: number | null; p
 
   const soon = phase === null || phase === "soon";
   const title = soon ? "One round, one price" : phase === "open" ? "Pre-sale open" : phase === "full" ? "Sold out" : "Closed";
+  // the opening, while one is set (config.ts); until then the card says so, and shows no countdown
+  const opening = OPENS_DAY ? `Opens ${OPENS_DAY}, ${OPENS_TIME}${now !== null ? ` (${localOpening()})` : ""}` : "The opening date will be announced here";
   const sub = soon
-    ? `Opens ${OPENS_DAY}, ${OPENS_TIME}${now !== null ? ` (${localOpening()})` : ""}. It closes when ${usd(PRESALE.target)} is committed.`
+    ? `${opening}. It closes when ${usd(PRESALE.target)} is committed.`
     : phase === "open"
       ? `${usd(left)} of ${usd(PRESALE.target)} left. It closes when the hard cap is reached.`
-      : `$KILL is claimable on Base at TGE, ${TGE_DAY}.`;
+      : `$KILL is claimable on Ethereum at TGE${TGE_DAY ? `, ${TGE_DAY}` : ""}.`;
 
   let action: ReactNode;
   if (!wallet) {
@@ -233,7 +235,7 @@ export function BuyCard({ now, phase, committed, feed }: { now: number | null; p
     );
   } else {
     const why = soon
-      ? `Opens ${OPENS_DAY}`
+      ? (OPENS_DAY ? `Opens ${OPENS_DAY}` : "Opens soon")
       : phase === "full"
         ? "Sold out"
         : phase === "closed"
@@ -252,19 +254,19 @@ export function BuyCard({ now, phase, committed, feed }: { now: number | null; p
     <aside className="buy" aria-label="Buy $KILL">
       <div className="buy-top">
         <div>
-          <span className="buy-k">{soon ? "Opens in" : "The sale"}</span>
-          {soon ? (
+          <span className="buy-k">{soon && OPENS !== null ? "Opens in" : "The sale"}</span>
+          {soon && OPENS !== null ? (
             now === null ? (
               <span className="buy-clock">
                 {OPENS_DAY}, {OPENS_TIME}
               </span>
             ) : (
-              <Countdown now={now} />
+              <Countdown now={now} opens={OPENS} />
             )
           ) : (
             <span className="buy-clock is-state">
               <i className={`sq ${phase === "open" ? "is-tick" : ""}`} aria-hidden="true" />
-              {phase === "open" ? "Open now" : phase === "full" ? "Sold out" : "Closed"}
+              {soon ? "Opens soon" : phase === "open" ? "Open now" : phase === "full" ? "Sold out" : "Closed"}
             </span>
           )}
         </div>
@@ -390,7 +392,7 @@ export function BuyCard({ now, phase, committed, feed }: { now: number | null; p
       </ul>
       <p className="buy-fine">
         You commit on {where}, under {PRESALE.termsUrl ? <a href={PRESALE.termsUrl} target="_blank" rel="noopener">the sale's terms</a> : "the sale's terms"}. Not
-        open in every country. $KILL is claimable on Base at TGE, {TGE_DAY}.
+        open in every country. $KILL is claimable on Ethereum at TGE{TGE_DAY ? `, ${TGE_DAY}` : ""}.
       </p>
     </aside>
   );

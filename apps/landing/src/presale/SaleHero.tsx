@@ -1,7 +1,8 @@
 // The top of the pre-sale page: what is sold and at what price, a reminder for the opening, how far the sale has
 // got, and beside it the card to buy with (BuyCard.tsx: the countdown, the price, what you pay and get, the
 // wallet), all over the home page's red aurora, arched for this panel. Before the page has started in the
-// browser the card shows the date instead of a countdown, so the prerendered HTML is never wrong.
+// browser the card shows the date instead of a countdown, so the prerendered HTML is never wrong. While no
+// opening is set (config.ts) there is no countdown and nothing to put in a calendar: those buttons stay out.
 import { useState } from "react";
 import { PRESALE, WHITEPAPER_URL } from "../config";
 import { SITE_URL } from "../site/pages";
@@ -9,23 +10,29 @@ import { HeroPixel } from "../components/HeroPixel";
 import { PixelTrail } from "../components/PixelTrail";
 import { Presale } from "../components/Presale";
 import type { FeedState } from "../lib/feed";
-import { committedNow, OPENS, phaseAt, useNow } from "../lib/presale";
+import { committedNow, OPENS, phaseAt, useNow, whole } from "../lib/presale";
 import { BuyCard } from "./BuyCard";
 
 const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]|\.\d{3}/g, ""); // 20261203T150000Z
 
-const EVENT = {
-  title: "$KILL pre-sale opens",
-  details: `100,000,000 $KILL at $${PRESALE.price}. The link to the sale is on ${SITE_URL}/presale`,
-  start: stamp(OPENS),
-  end: stamp(OPENS + 3_600_000),
-};
-const GOOGLE =
-  "https://calendar.google.com/calendar/render?action=TEMPLATE" +
-  `&text=${encodeURIComponent(EVENT.title)}&dates=${EVENT.start}/${EVENT.end}&details=${encodeURIComponent(EVENT.details)}`;
+/** The opening as a calendar event; null while no opening is set */
+const EVENT =
+  OPENS === null
+    ? null
+    : {
+        title: "$KILL pre-sale opens",
+        details: `${whole(PRESALE.tokens)} $KILL at $${PRESALE.price}. The link to the sale is on ${SITE_URL}/presale`,
+        start: stamp(OPENS),
+        end: stamp(OPENS + 3_600_000),
+      };
+const GOOGLE = EVENT
+  ? "https://calendar.google.com/calendar/render?action=TEMPLATE" +
+    `&text=${encodeURIComponent(EVENT.title)}&dates=${EVENT.start}/${EVENT.end}&details=${encodeURIComponent(EVENT.details)}`
+  : undefined;
 
 /** An .ics file for Apple Calendar, Outlook and the rest, made in the browser from the terms in config.ts. */
 function downloadIcs() {
+  if (!EVENT) return;
   const lines = [
     "BEGIN:VCALENDAR",
     "VERSION:2.0",
@@ -77,13 +84,13 @@ export function SaleHero({ feed }: { feed: FeedState }) {
               The $KILL pre-sale
             </span>
             <h1 id="sale-h" className="sale-h1">
-              100,000,000 $KILL <span className="nowrap">at $0.0025.</span>
+              {whole(PRESALE.tokens)} $KILL <span className="nowrap">at ${PRESALE.price}.</span>
             </h1>
             <p className="sale-lead">A tenth of the fixed supply of the token that will bond Killswitch's guardians.</p>
           </div>
 
           <div className="sale-cta">
-            {(phase === null || phase === "soon") && (
+            {EVENT && (phase === null || phase === "soon") && (
               <>
                 <button className="sbtn sbtn-glass sbtn-down" type="button" onClick={downloadIcs}>
                   <span>Add to Calendar</span>

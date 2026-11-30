@@ -74,7 +74,9 @@ export function Presale({ head = true, committed: live }: { head?: boolean; comm
   const phase = now === null ? null : phaseAt(now, committed);
   const status =
     phase === null || phase === "soon"
-      ? `Opens ${OPENS_DAY}, ${phase === null ? OPENS_TIME : until(OPENS - now!)}`
+      ? OPENS === null || OPENS_DAY === null
+        ? "Opens soon"
+        : `Opens ${OPENS_DAY}, ${phase === null ? OPENS_TIME : until(OPENS - now!)}`
       : phase === "open"
         ? "Open now"
         : phase === "full"
