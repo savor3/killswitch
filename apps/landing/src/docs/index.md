@@ -41,7 +41,7 @@ Only one part holds money. The others add usability and judgement, but none can 
 
 ## Status
 
-Killswitch works end to end on test networks: a local Anvil chain and Base Sepolia, with test tokens. It has not been audited yet. **Do not use it with real funds.** The mainnet launch follows an independent security audit and moves the guardian and relayer keys into a KMS or TEE. See the [roadmap](/docs/roadmap).
+Killswitch works end to end on test networks: a local Anvil chain and Sepolia, with test tokens. It has not been audited yet. **Do not use it with real funds.** The mainnet launch follows an independent security audit and moves the guardian and relayer keys into a KMS or TEE. See the [roadmap](/docs/roadmap).
 
 ## Where to go next
 

@@ -33,11 +33,12 @@ export const PAGES: Page[] = [
   {
     path: "/presale",
     file: "presale.html",
-    title: "The $KILL pre-sale, December 3 · Killswitch",
+    // kept in step with config.ts PRESALE by hand: this table is read by the build, outside the page
+    title: "The $KILL pre-sale · Killswitch",
     description:
-      "100,000,000 $KILL, 10% of a fixed supply, at $0.0025 each. Opens Thursday, December 3, 2026 at 15:00 UTC. Tokens unlock in full at TGE on December 9.",
+      "100,000,000 $KILL, 10% of a fixed supply, at $0.001 each, with a hard cap of $100,000. The opening date is to be announced. Tokens unlock in full at TGE.",
     image: "og-presale.jpg",
-    imageAlt: "The $KILL pre-sale. December 3, 2026, 15:00 UTC. 100,000,000 $KILL at $0.0025.",
+    imageAlt: "The $KILL pre-sale. 100,000,000 $KILL at $0.001. Opening soon.",
     prerender: true,
   },
   {

@@ -153,7 +153,7 @@ const NODES: { id: NodeId; name: string; sub: string }[] = [
   { id: "guard", name: "Guardian", sub: "Simulates and scores" },
   { id: "you", name: "You", sub: "Approves the unusual" },
   { id: "wallet", name: "Wallet contract", sub: "Enforces the limits" },
-  { id: "chain", name: "Base", sub: "Settles" },
+  { id: "chain", name: "Ethereum", sub: "Settles" },
 ];
 const PANEL: Record<NodeId, number> = { agent: 0, key: 1, guard: 2, you: 3, wallet: 4, chain: 4 };
 
@@ -622,7 +622,7 @@ export function Workflow() {
             {r.bypass ? "Thief" : r.agent.who}
           </span>
           <span className="wfc-chip wfc-net">
-            <em>Network</em>Base Sepolia
+            <em>Network</em>Sepolia
           </span>
           <span className="wfc-clock">
             <em>Replay</em>
@@ -747,7 +747,7 @@ export function Workflow() {
           <div className="wfc-insp-h">
             <span className="wfc-label">{insp === "outcome" ? "Outcome" : "Inspector"}</span>
             <b>{insp === "outcome" ? r.tab : node.name}</b>
-            <span>{insp === "outcome" ? (r.bad ? "Stopped" : "Settled on Base") : node.sub}</span>
+            <span>{insp === "outcome" ? (r.bad ? "Stopped" : "Settled on Ethereum") : node.sub}</span>
           </div>
           <div className="wf-panel" key={`${run}-${round}-${panelKey}`}>
             {insp === "outcome" ? <p className="wfc-outcome">{r.outcome}</p> : <Panel run={r} i={panelKey} checkMs={checkMs} />}

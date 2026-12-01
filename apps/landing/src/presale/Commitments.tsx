@@ -132,7 +132,7 @@ export function Commitments({ state }: { state: FeedState }) {
               </ol>
             )}
             <p className="ledger-foot" role="status">
-              {state.kind === "off" && `No commitments yet. The sale opens ${OPENS_DAY} at ${OPENS_TIME}.`}
+              {state.kind === "off" && `No commitments yet. ${OPENS_DAY ? `The sale opens ${OPENS_DAY} at ${OPENS_TIME}.` : "The sale has not opened yet."}`}
               {state.kind === "loading" && "Loading the latest commitments…"}
               {state.kind === "error" && `The record could not be loaded (${state.message}). Trying again in 30 seconds.`}
               {state.kind === "ok" && items.length === 0 && "No commitments yet."}

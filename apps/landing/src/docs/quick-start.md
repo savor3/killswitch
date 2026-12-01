@@ -1,13 +1,13 @@
 ---
 title: Quick start
-description: Try Killswitch in the web app on the Base Sepolia test network, or run the whole system on your own machine against a local chain.
+description: Try Killswitch in the web app on the Sepolia test network, or run the whole system on your own machine against a local chain.
 ---
 
 ## In the web app
 
-The web app runs on Base Sepolia with test tokens, so nothing here costs real money.
+The web app runs on Sepolia with test tokens, so nothing here costs real money.
 
-1. **Connect your wallet.** MetaMask, Coinbase Wallet, Rabby or another browser wallet. It becomes the owner: the only key that can change limits, approve payments or stop agents. The app asks it to switch to Base Sepolia, and sends a new owner a little test ETH for gas.
+1. **Connect your wallet.** MetaMask, Coinbase Wallet, Rabby or another browser wallet. It becomes the owner: the only key that can change limits, approve payments or stop agents. The app asks it to switch to Sepolia, and sends a new owner a little test ETH for gas.
 2. **Create a protected wallet.** One signature calls `KillswitchFactory.createAccount`. The new wallet is a contract that you own.
 3. **Add test USDC** with the button on Home, or move some in with Deposit.
 4. **Add an agent** from a template: Trading, Auto-buy, Payments or Pay-per-use. Set the daily cap and the co-sign line, choose how long the grant lasts, and sign once. The app makes a fresh session key in your browser.

@@ -1,8 +1,14 @@
 // The $KILL token, as whitepaper v1.1 chapter 15 states it. Facts only, with the paper's own notice.
 import type { CSSProperties } from "react";
-import { PRESALE_URL, WHITEPAPER_URL } from "../config";
+import { PRESALE, PRESALE_URL, WHITEPAPER_URL } from "../config";
+import { OPENS_DAY, TGE_DAY, whole } from "../lib/presale";
 import { Presale } from "./Presale";
 import { WordReveal } from "./WordReveal";
+
+// The big line: the two dates while they are set (config.ts), "Pre-sale December 3. TGE December 9."; without
+// them it says soon, and nothing that would have to be taken back.
+const nb = (s: string) => s.replace(/ /g, "~");
+const LINE = OPENS_DAY && TGE_DAY ? `Pre-sale ${nb(OPENS_DAY)}.\n*TGE* *${nb(TGE_DAY)}.*` : "Pre-sale soon.\n*TGE* *to* *follow.*";
 
 export function Token() {
   return (
@@ -11,7 +17,7 @@ export function Token() {
         <h2 id="token-h" className="token-label">
           The $KILL token
         </h2>
-        <WordReveal as="p" className="token-big" text={"Pre-sale December~3.\n*TGE* *December~9.*"} start={0.95} end={0.5} />
+        <WordReveal as="p" className="token-big" text={LINE} start={0.95} end={0.5} />
       </div>
       <div data-rv="up">
         <Presale />
@@ -42,10 +48,10 @@ export function Token() {
         </div>
         <dl className="token-facts">
           {[
-            ["Fixed supply", "1,000,000,000"],
-            ["Pre-sale price", "$0.0025"],
-            ["Offered in the pre-sale", "10%"],
-            ["Network", "Base"],
+            ["Fixed supply", whole(PRESALE.supply)],
+            ["Pre-sale price", `$${PRESALE.price}`],
+            ["Offered in the pre-sale", `${Math.round((PRESALE.tokens / PRESALE.supply) * 100)}%`],
+            ["Network", "Ethereum"],
           ].map(([k, v], i) => (
             <div key={k} data-rv="up" style={{ "--rv-i": i + 1 } as CSSProperties}>
               <dt>{k}</dt>

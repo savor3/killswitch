@@ -41,7 +41,7 @@ export function Footer() {
           </span>
           <WordReveal as="h2" id="ftr-h" className="ftr-h2" text={"Humans set the limits.\n*Machines* *obey.*"} start={0.95} end={0.55} />
           <p className="ftr-lead" data-rv="up">
-            Give each agent a budget, not your keys. Open source, on the Base Sepolia test network.
+            Give each agent a budget, not your keys. Open source, on the Sepolia test network.
           </p>
           <div className="ftr-cta" data-rv="up" style={{ "--rv-i": 1 } as CSSProperties}>
             <a className="sbtn sbtn-red" href={APP_URL} onClick={goToApp}>
@@ -92,7 +92,7 @@ export function Footer() {
             MIT License
           </a>
           <p className="ftr-note">
-            Killswitch runs on the Base Sepolia test network and has not been audited yet. Do not use it with real funds.
+            Killswitch runs on the Sepolia test network and has not been audited yet. Do not use it with real funds.
             Nothing on this site is financial advice.
           </p>
         </nav>

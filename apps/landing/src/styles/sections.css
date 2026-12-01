@@ -825,7 +825,7 @@
   right: 0;
 }
 
-/* the pre-sale bar: 100 squares, one per 2,500 USD of the 250,000 USD maximum */
+/* the pre-sale bar: 100 squares, one per 1,000 USD of the 100,000 USD maximum (config.ts PRESALE.target) */
 .presale {
   display: grid;
   gap: clamp(14px, 1.15vw, 22px);
