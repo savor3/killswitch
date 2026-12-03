@@ -114,3 +114,6 @@ export const allAccounts = () => (db.prepare(`SELECT address FROM accounts`).all
 
 export const kvGet = (k: string) => (db.prepare(`SELECT v FROM kv WHERE k = ?`).get(k) as { v: string } | undefined)?.v;
 export const kvSet = (k: string, v: string) => db.prepare(`INSERT OR REPLACE INTO kv (k,v) VALUES (?,?)`).run(k, v);
+export const kvDelete = (k: string) => db.prepare(`DELETE FROM kv WHERE k = ?`).run(k);
+export const kvList = (prefix: string) =>
+  db.prepare(`SELECT k, v FROM kv WHERE substr(k, 1, length(?)) = ?`).all(prefix, prefix) as { k: string; v: string }[];

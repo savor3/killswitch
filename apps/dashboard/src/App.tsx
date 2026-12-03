@@ -27,7 +27,10 @@ export type Sheet =
   | { k: "remove"; a: Agent }
   | { k: "resume"; a: Agent }
   | { k: "deposit" }
-  | { k: "withdraw" };
+  | { k: "withdraw" }
+  | { k: "connectApp"; req: ConnectAppRequest };
+/** An AI app (claude.ai, ChatGPT…) asking, through the hosted MCP sign-in, to use a new agent on this wallet. */
+export type ConnectAppRequest = { id: string; client: string; redirectHost: string; expiresAt: number };
 /** The detail drawer, by id, so it follows live data. */
 export type Panel = { k: "op"; id: string } | { k: "agent"; id: Hex };
 /** An action started from a dialog, as that dialog shows it: still going (with the step it is on), or how it
@@ -105,6 +108,30 @@ export function App() {
     }
   }, []);
   const pub = useMemo(() => (cfg ? publicClient(cfg) : null), [cfg]);
+
+  // An AI app's sign-in lands on #connect-app=<request>: keep it until the owner has a wallet open, then ask.
+  const [appReq, setAppReq] = useState<string | null>(() => {
+    const m = location.hash.match(/^#connect-app=([\w-]+)$/);
+    if (m) {
+      try { sessionStorage.setItem("ks.connectApp", m[1]); } catch {}
+      history.replaceState(null, "", `${location.pathname}${location.search}#home`);
+      return m[1];
+    }
+    try { return sessionStorage.getItem("ks.connectApp"); } catch { return null; }
+  });
+  const endAppReq = () => {
+    try { sessionStorage.removeItem("ks.connectApp"); } catch {}
+    setAppReq(null);
+  };
+  useEffect(() => {
+    if (!appReq || !info || !account || sheet) return;
+    api<ConnectAppRequest>(`/v1/remote/requests/${appReq}`)
+      .then((req) => setSheet({ k: "connectApp", req }))
+      .catch((e) => {
+        endAppReq();
+        say("bad", (e as Error).message, "Couldn't connect the AI app");
+      });
+  }, [appReq, info, account, sheet]);
 
   useEffect(() => {
     const on = () => setPage(pageFromHash());
@@ -400,6 +427,40 @@ export function App() {
     false);
     if (ok) setSheet({ k: "connect", c: { label: f.label, account: account!, agentId, key } });
   }
+  /** Connect an AI app: the relay makes the agent's key (and keeps it encrypted), the owner grants that key with
+   *  the limits they chose, then signs to let the app use it; the browser goes back to the app to finish. */
+  async function grantForApp(req: ConnectAppRequest, f: GrantForm) {
+    let address: Address;
+    try {
+      address = (await api<{ address: Address }>(`/v1/remote/requests/${req.id}/key`, { method: "POST" })).address;
+    } catch (e) {
+      say("bad", (e as Error).message, "Couldn't connect");
+      return;
+    }
+    const agentId = toHex(crypto.getRandomValues(new Uint8Array(32)));
+    const { rules, limits } = buildGrant(cfg!, f.template, f.cap, f.cosign, f.wethCap);
+    const validUntil = Math.floor(Date.now() / 1000) + Number(f.days) * 86400;
+    const ok = await tx(`Granting ${f.label}`, () => write(account!, KillswitchAccountAbi, "grant", [agentId, f.label, address, validUntil, rules, limits]), false);
+    if (!ok) return;
+    try {
+      const message = `Killswitch: connect ${req.client} to agent ${agentId} on wallet ${account} (request ${req.id})`;
+      const signature = await owner!.wallet.signMessage({ account: owner!.wallet.account!, message });
+      const { redirect } = await api<{ redirect: string }>(`/v1/remote/requests/${req.id}/approve`, {
+        method: "POST", body: JSON.stringify({ account, agentId, signature }),
+      });
+      endAppReq();
+      say("ok", `Going back to ${req.client}…`, "Connected");
+      location.href = redirect;
+    } catch (e) {
+      say("bad", `${(e as Error).message}. The agent was created; remove it from Agents if you don't want it.`, "Not connected");
+    }
+  }
+  async function declineApp(req: ConnectAppRequest) {
+    endAppReq();
+    setSheet(null);
+    const r = await api<{ redirect: string }>(`/v1/remote/requests/${req.id}/deny`, { method: "POST" }).catch(() => null);
+    if (r) location.href = r.redirect;
+  }
   /** The owner moves funds out of the protected wallet, back to the owner's own address. */
   async function withdraw(sym: string, amount: string) {
     const raw = parseUnits(amount, decOf(cfg!, sym));
@@ -489,7 +550,7 @@ export function App() {
           </div>
         </main>
         <Tabs page={page} go={go} held={held.length} />
-        {app && <Flows app={app} sheet={sheet} panel={panel} setSheet={setSheet} setPanel={setPanel} grant={grant} killAll={killAll} withdraw={withdraw} />}
+        {app && <Flows app={app} sheet={sheet} panel={panel} setSheet={setSheet} setPanel={setPanel} grant={grant} killAll={killAll} withdraw={withdraw} grantForApp={grantForApp} declineApp={declineApp} />}
       </div>
     );
   }

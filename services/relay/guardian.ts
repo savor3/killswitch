@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { decodeFunctionData, recoverTypedDataAddress, type Address, type Hex } from "viem";
 import { MockDEXAbi, MockERC20Abi } from "../../shared/abi.js";
-import { explainRevert, fmt, json, opTypedData, short, tokenByAddress, type Call } from "../../shared/protocol.js";
+import { decodeAuthorizeTransfer, explainRevert, fmt, json, opTypedData, short, tokenByAddress, type Call } from "../../shared/protocol.js";
 import * as chain from "./chain.js";
 import * as store from "./db.js";
 import { review, llmEnabled, type LlmReview } from "./llm.js";
@@ -28,12 +28,21 @@ const BLOCKLIST: Set<string> = new Set(
 // ------------------------------------------------------------------ decoding
 type Decoded =
   | { kind: "transfer"; token: Address; to: Address; amount: bigint; text: string }
+  | { kind: "x402"; token: Address; to: Address; amount: bigint; validBefore: bigint; text: string }
   | { kind: "approve"; token: Address; spender: Address; amount: bigint; text: string }
   | { kind: "swap"; dex: Address; tokenIn: Address; amountIn: bigint; minOut: bigint; text: string }
   | { kind: "other"; target: Address; text: string };
 
-export function decodeCalls(calls: Call[]): Decoded[] {
+/** `account` lets an x402 payment approval (a call on the wallet itself) be read as what it is. */
+export function decodeCalls(calls: Call[], account?: Address): Decoded[] {
   return calls.map((c) => {
+    const auth = account ? decodeAuthorizeTransfer(account, c) : null;
+    if (auth) {
+      return {
+        kind: "x402", token: auth.token, to: auth.to, amount: auth.value, validBefore: auth.validBefore,
+        text: `x402: pay ${fmt(dep, auth.token, auth.value)} to ${short(auth.to)}`,
+      };
+    }
     if (tokenByAddress(dep, c.target)) {
       try {
         const d = decodeFunctionData({ abi: MockERC20Abi, data: c.data });
@@ -76,14 +85,24 @@ type Signal = { points: number; text: string };
 
 async function scoreOp(p: {
   account: Address; agentId: Hex; agent: chain.AgentView; decoded: Decoded[]; outflows: bigint[]; intent: string | null; bypass?: boolean;
+  x402?: X402Site | null;
 }): Promise<Signal[]> {
   const s: Signal[] = [];
+  // an x402 site that asks to be paid at another wallet than before: a hacked or spoofed seller
+  if (p.x402) {
+    const pinned = store.kvGet(siteKey(p.account, p.x402.host));
+    for (const d of p.decoded) {
+      if (d.kind === "x402" && pinned && pinned !== d.to.toLowerCase()) {
+        s.push({ points: 50, text: `x402 site ${p.x402.host} now asks to be paid at ${short(d.to)}, not ${short(pinned)} as before` });
+      }
+    }
+  }
   const owner = (await chain.readAccount(p.account)).owner.toLowerCase();
 
   if (p.bypass) s.push({ points: 40, text: "submitted directly on-chain, bypassing the Killswitch relay" });
 
   for (const d of p.decoded) {
-    if (d.kind !== "transfer") continue;
+    if (d.kind !== "transfer" && d.kind !== "x402") continue;
     const to = d.to.toLowerCase();
     if (BLOCKLIST.has(to)) s.push({ points: 100, text: `recipient ${short(d.to)} is on the scam/drainer blocklist` });
     else if (to !== owner && !store.isKnownRecipient(p.account, to)) s.push({ points: 30, text: `first payment to new address ${short(d.to)}` });
@@ -113,7 +132,20 @@ async function scoreOp(p: {
 const total = (s: Signal[]) => s.reduce((a, x) => a + x.points, 0);
 
 // ------------------------------------------------------------------ public: submit
-export type SubmitInput = { account: Address; agentId: Hex; calls: Call[]; deadline: bigint; signature: Hex; intent?: string | null };
+export type SubmitInput = { account: Address; agentId: Hex; calls: Call[]; deadline: bigint; signature: Hex; intent?: string | null; x402?: { url: string } | null };
+
+/** The x402 site an op pays, by host: the wallet it is paid at is remembered once a payment goes through. */
+export type X402Site = { host: string; url: string };
+const siteKey = (account: string, host: string) => `x402site:${account.toLowerCase()}:${host}`;
+function x402Site(x: SubmitInput["x402"]): X402Site | null {
+  if (!x?.url) return null;
+  try {
+    const u = new URL(x.url);
+    return { host: u.host.toLowerCase(), url: u.toString().slice(0, 300) };
+  } catch {
+    throw new ClientError("x402.url is not a URL");
+  }
+}
 export type SubmitResult = {
   id: string; status: string; verdict: string; reasons: string[]; txHash?: string; paused?: boolean; llm?: LlmReview | null; remaining?: Record<string, string>;
 };
@@ -123,6 +155,7 @@ export class ClientError extends Error {}
 export async function submit(input: SubmitInput): Promise<SubmitResult> {
   const { account, agentId, calls, deadline, signature } = input;
   const intent = input.intent?.slice(0, 500) ?? null;
+  const site = x402Site(input.x402);
   let acct;
   try {
     acct = await chain.readAccount(account);
@@ -139,13 +172,15 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
 
   const label = store.getLabel(account, agentId) ?? "agent";
   const id = randomUUID();
-  const decoded = decodeCalls(calls);
-  const summary = decoded.map((d) => d.text).join(" + ");
+  const decoded = decodeCalls(calls, account);
+  if (decoded.some((d) => d.kind === "x402") && !site) throw new ClientError("an x402 payment needs x402.url: the site being paid");
+  const summary = decoded.map((d) => (d.kind === "x402" && site ? `${d.text} (${site.host})` : d.text)).join(" + ");
   store.insertOp({
     id, account, agent_id: agentId, nonce: Number(agent.nonce), calls: json(calls), deadline: Number(deadline),
     agent_sig: signature, intent, source: "relay", status: "pending", verdict: null, summary, outflows: null, llm: null, tx_hash: null, error: null,
   });
   emit(account, "op", { id });
+  if (site) store.kvSet(`x402op:${id}`, json(site));
 
   // ---- simulate
   const sim = await chain.simulate(account, agentId, calls);
@@ -153,7 +188,7 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
 
   const effects = agent.limits.map((l, i) => (sim.outflows[i] > 0n ? `-${fmt(dep, l.token, sim.outflows[i])}` : "")).filter(Boolean);
   const needsCosign = agent.limits.some((l, i) => sim.outflows[i] > l.cosignAbove);
-  const signals = await scoreOp({ account, agentId, agent, decoded, outflows: sim.outflows, intent });
+  const signals = await scoreOp({ account, agentId, agent, decoded, outflows: sim.outflows, intent, x402: site });
   const score = total(signals);
   const reasons = signals.map((x) => x.text);
   store.updateOp(id, { outflows: json(sim.outflows), score, reasons: json(reasons) });
@@ -197,7 +232,11 @@ async function execute(
   try {
     const { hash, receipt } = await chain.submitAgentOp({ account: p.account, agentId: p.agentId, calls: p.calls, deadline: p.deadline, agentSig: p.signature, guardianSig });
     if (receipt.status !== "success") throw new Error("reverted");
-    for (const d of decodeCalls(p.calls)) if (d.kind === "transfer") store.addRecipient(p.account, d.to);
+    const site = store.kvGet(`x402op:${id}`);
+    for (const d of decodeCalls(p.calls, p.account)) {
+      if (d.kind === "transfer" || d.kind === "x402") store.addRecipient(p.account, d.to);
+      if (d.kind === "x402" && site) store.kvSet(siteKey(p.account, (JSON.parse(site) as X402Site).host), d.to.toLowerCase());
+    }
     store.updateOp(id, { status: "confirmed", verdict: p.verdict, cosigned: p.needsCosign ? 1 : 0, tx_hash: hash, reasons: json(p.reasons) });
     emit(p.account, "op", { id });
     return { id, status: "confirmed", verdict: p.verdict, reasons: p.reasons, txHash: hash, llm: p.llm, remaining: await remaining(p.account, p.agentId) };
@@ -219,7 +258,7 @@ async function blocked(id: string, account: Address, agentId: Hex, agent: chain.
   if (!["AgentIsPaused", "AgentKilled", "PermissionExpired", "UnknownAgent"].includes(why.name)) {
     const owner = (await chain.readAccount(account)).owner.toLowerCase();
     for (const d of decoded) {
-      if (d.kind !== "transfer" || d.to.toLowerCase() === owner || store.isKnownRecipient(account, d.to)) continue;
+      if ((d.kind !== "transfer" && d.kind !== "x402") || d.to.toLowerCase() === owner || store.isKnownRecipient(account, d.to)) continue;
       const bal = await chain.tokenBalance(account, d.token);
       if (bal > 0n && d.amount * 2n >= bal) {
         pause = true;
@@ -290,7 +329,7 @@ export async function decide(id: string, approve: boolean, ownerSig: Hex): Promi
 export async function reviewBypass(p: { account: Address; agentId: Hex; nonce: number; txHash: Hex; calls: Call[]; outflows: bigint[]; submitter: Address }) {
   const agent = await chain.readAgent(p.account, p.agentId);
   const label = store.getLabel(p.account, p.agentId) ?? "agent";
-  const decoded = decodeCalls(p.calls);
+  const decoded = decodeCalls(p.calls, p.account);
   const summary = decoded.map((d) => d.text).join(" + ");
   const signals = await scoreOp({ account: p.account, agentId: p.agentId, agent, decoded, outflows: p.outflows, intent: null, bypass: true });
   const score = total(signals);

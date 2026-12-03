@@ -3,7 +3,7 @@
 // its way out, showing the last thing it was opened with.
 import { useEffect, useState, type ReactNode } from "react";
 import type { Hex } from "viem";
-import type { App, Created, GrantForm, Panel, Sheet } from "./App";
+import type { App, ConnectAppRequest, Created, GrantForm, Panel, Sheet } from "./App";
 import { Btn, Copy, Dialog, Drawer, HoldButton, Meter, Px, Seg, Sq, St, useLatest, useNow, type Tone } from "./kit";
 import { ago, chainOf, short, type Agent, type Op } from "./lib";
 import { Kv, OpRow, Steps, cantApprove } from "./pages";
@@ -12,9 +12,10 @@ import {
   until, when, type TemplateId,
 } from "./ui";
 
-export function Flows({ app, sheet, panel, setSheet, setPanel, grant, killAll, withdraw }: {
+export function Flows({ app, sheet, panel, setSheet, setPanel, grant, killAll, withdraw, grantForApp, declineApp }: {
   app: App; sheet: Sheet | null; panel: Panel | null; setSheet: (s: Sheet | null) => void; setPanel: (p: Panel | null) => void;
   grant: (f: GrantForm) => Promise<void>; killAll: () => Promise<void>; withdraw: (sym: string, amount: string) => Promise<boolean>;
+  grantForApp: (req: ConnectAppRequest, f: GrantForm) => Promise<void>; declineApp: (req: ConnectAppRequest) => Promise<void>;
 }) {
   const close = () => setSheet(null);
   const closePanel = () => setPanel(null);
@@ -23,6 +24,14 @@ export function Flows({ app, sheet, panel, setSheet, setPanel, grant, killAll, w
       <OpPanel app={app} open={panel?.k === "op"} id={panel?.k === "op" ? panel.id : null} onClose={closePanel} />
       <AgentPanel app={app} open={panel?.k === "agent"} id={panel?.k === "agent" ? panel.id : null} onClose={closePanel} />
       <NewAgent app={app} open={sheet?.k === "new"} onClose={close} onSubmit={grant} />
+      {/* an AI app signing in through the hosted MCP: the same steps, for a new agent that app will use */}
+      <NewAgent
+        app={app}
+        open={sheet?.k === "connectApp"}
+        forApp={sheet?.k === "connectApp" ? sheet.req : null}
+        onClose={() => sheet?.k === "connectApp" && declineApp(sheet.req)}
+        onSubmit={(f) => (sheet?.k === "connectApp" ? grantForApp(sheet.req, f) : Promise.resolve())}
+      />
       <Connect app={app} open={sheet?.k === "connect"} c={sheet?.k === "connect" ? sheet.c : null} onClose={() => { close(); app.go("agents"); }} />
       <Kill app={app} open={sheet?.k === "kill"} onClose={close} onConfirm={killAll} />
       <Approve app={app} open={sheet?.k === "approve"} op={sheet?.k === "approve" ? sheet.op : null} onClose={close} />
@@ -70,15 +79,25 @@ function TxLine({ app }: { app: App }) {
 const DAYS =[["1", "1 day"], ["7", "1 week"], ["30", "1 month"], ["90", "3 months"]];
 const BLANK: GrantForm = { label: "", template: "trader", cap: "", cosign: "", wethCap: "", days: "7" };
 
-function NewAgent({ app, open, onClose, onSubmit }: { app: App; open: boolean; onClose: () => void; onSubmit: (f: GrantForm) => Promise<void> }) {
+function NewAgent({ app, open, onClose, onSubmit, forApp: forAppNow = null }: {
+  app: App; open: boolean; onClose: () => void; onSubmit: (f: GrantForm) => Promise<void>; forApp?: ConnectAppRequest | null;
+}) {
+  const forApp = useLatest(forAppNow);
   const [step, setStep] = useState(1);
   const [f, setF] = useState<GrantForm>(BLANK);
   const [picked, setPicked] = useState<TemplateId | null>(null);
   useEffect(() => {
     if (open) {
       setStep(1);
-      setF(BLANK);
-      setPicked(null);
+      // an AI app starts as pay-per-use (x402 APIs, small payments), named after the app
+      if (forAppNow) {
+        const x = tpl("api");
+        setF({ ...BLANK, template: "api", label: forAppNow.client.slice(0, 40), cap: x.cap, cosign: x.cosign, days: "30" });
+        setPicked("api");
+      } else {
+        setF(BLANK);
+        setPicked(null);
+      }
     }
   }, [open]);
   const t = tpl(f.template);
@@ -91,13 +110,22 @@ function NewAgent({ app, open, onClose, onSubmit }: { app: App; open: boolean; o
   const valid = !!f.label.trim() && Number(f.cap) > 0 && Number(f.cosign) >= 0 && Number(f.days) > 0 && (f.template !== "trader" || Number(f.wethCap) >= 0);
   const busy = app.busy?.startsWith("Granting") ? "Waiting for signature" : null;
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} wide label="Add an agent">
+    <Dialog open={open} onClose={busy ? undefined : onClose} wide label={forApp ? `Connect ${forApp.client}` : "Add an agent"}>
       <Steps n={step} labels={["What it does", "Limits", "Review"]} />
       {step === 1 && (
         <>
-          <Head s="ok" label="New agent" title="What should this agent do?">
-            <p>Pick a starting point. You set the limits next.</p>
-          </Head>
+          {forApp ? (
+            <Head s="hold" label="AI app wants access" title={<>Connect “{forApp.client}” to your wallet?</>}>
+              <p>
+                {forApp.client} ({forApp.redirectHost}) asks to use your wallet. It gets its own agent, with the limits you
+                set here, and nothing more. Not you? Decline.
+              </p>
+            </Head>
+          ) : (
+            <Head s="ok" label="New agent" title="What should this agent do?">
+              <p>Pick a starting point. You set the limits next.</p>
+            </Head>
+          )}
           <div className="tpls" role="radiogroup" aria-label="Kind of agent">
             {TEMPLATES.map((x) => {
               const on = picked === x.id;
@@ -122,7 +150,7 @@ function NewAgent({ app, open, onClose, onSubmit }: { app: App; open: boolean; o
             })}
           </div>
           <div className="dialog-f">
-            <Btn kind="ghost" className="l" onClick={onClose}>Cancel</Btn>
+            <Btn kind="ghost" className="l" onClick={onClose}>{forApp ? "Decline" : "Cancel"}</Btn>
             <Btn kind="ink" arrow="→" disabled={!picked} onClick={() => setStep(2)}>Continue</Btn>
           </div>
         </>
@@ -211,12 +239,27 @@ function NewAgent({ app, open, onClose, onSubmit }: { app: App; open: boolean; o
             <Sq s="hold" />
             <span>Single payments over ${f.cosign} get an extra guardian check. Unusual ones wait for your approval.</span>
           </div>
+          {forApp && (
+            <div className="note">
+              <Sq />
+              <span>
+                The agent's key is made and kept encrypted by Killswitch; {forApp.client} never sees it. Disconnect it any
+                time in Settings, or stop it with the kill switch.
+              </span>
+            </div>
+          )}
           <TxLine app={app} />
           <div className="dialog-f">
             <Btn kind="ghost" className="l" disabled={!!busy} onClick={() => setStep(2)}>Back</Btn>
-            <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => onSubmit(f)}>Sign &amp; create agent</Btn>
+            <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => onSubmit(f)}>
+              {forApp ? <>Sign &amp; connect {forApp.client}</> : <>Sign &amp; create agent</>}
+            </Btn>
           </div>
-          <p className="fine">You sign once with your wallet on {chainOf(app.cfg).name}.</p>
+          <p className="fine">
+            {forApp
+              ? <>You sign twice with your wallet on {chainOf(app.cfg).name}: once to create the agent, once to let {forApp.client} use it.</>
+              : <>You sign once with your wallet on {chainOf(app.cfg).name}.</>}
+          </p>
         </>
       )}
     </Dialog>
@@ -331,6 +374,10 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
         <p className="fine">Local development: the plug-in runs from this repo inside WSL.</p>
       )}
       <p className="fine">{help[tab]}</p>
+      <p className="fine">
+        Your AI gets four tools: <code>wallet_status</code>, <code>wallet_send</code>, <code>wallet_swap</code> and{" "}
+        <code>wallet_pay_x402</code>, which pays x402 paid APIs per request. Every one stays inside the limits you just set.
+      </p>
       {link && (
         <p>
           <a className="btn ink" href={link.href}>

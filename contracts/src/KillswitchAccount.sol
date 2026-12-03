@@ -5,6 +5,13 @@ import {ECDSA} from "@openzeppelin/utils/cryptography/ECDSA.sol";
 import {EIP712} from "@openzeppelin/utils/cryptography/EIP712.sol";
 import {IERC20} from "@openzeppelin/token/ERC20/IERC20.sol";
 
+/// @dev An EIP-3009 token (USDC): its EIP-712 domain, which its TransferWithAuthorization digests are built on.
+interface IEIP3009Token {
+    function DOMAIN_SEPARATOR() external view returns (bytes32);
+    function name() external view returns (string memory);
+    function version() external view returns (string memory);
+}
+
 /// @title KillswitchAccount
 /// @notice A non-custodial smart wallet. The owner keeps full control; AI agents get
 ///         narrow, capped, expiring permissions enforced by this contract. A guardian
@@ -45,12 +52,30 @@ contract KillswitchAccount is EIP712 {
         uint128 used;
     }
 
+    /// @dev One payment an agent approved in advance (x402 / EIP-3009): whose it is, and the key and epoch it
+    ///      was approved under, so revoking, re-keying or killing the agent voids it before it is collected.
+    struct Authorization {
+        bytes32 agentId;
+        address sessionKey;
+        uint64 epoch;
+    }
+
     // ------------------------------------------------------------------ constants
     bytes32 public constant OP_TYPEHASH =
         keccak256("AgentOp(bytes32 agentId,bytes32 callsHash,uint256 nonce,uint256 deadline)");
     bytes4 private constant TRANSFER = 0xa9059cbb; // transfer(address,uint256)
     bytes4 private constant APPROVE = 0x095ea7b3; // approve(address,uint256)
     bytes4 private constant TRANSFER_FROM = 0x23b872dd; // transferFrom(address,address,uint256)
+    // x402 pays with EIP-3009: the payer signs a TransferWithAuthorization and the seller pulls the USDC with it.
+    bytes32 private constant TRANSFER_WITH_AUTHORIZATION_TYPEHASH = keccak256(
+        "TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)"
+    );
+    bytes32 private constant EIP712_DOMAIN_TYPEHASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+    bytes4 private constant ERC1271_MAGIC = 0x1626ba7e;
+    bytes4 private constant ERC1271_INVALID = 0xffffffff;
+    /// @notice The longest an approved payment stays collectable.
+    uint256 public constant MAX_AUTHORIZATION_TTL = 1 hours;
     uint256 public constant MAX_LIMITS = 8;
     uint256 public constant MAX_RULES = 16;
 
@@ -65,6 +90,7 @@ contract KillswitchAccount is EIP712 {
     mapping(bytes32 => mapping(address => mapping(bytes4 => bool))) internal _allowed;
     mapping(bytes32 => mapping(address => Window)) internal _windows;
     bytes32[] internal _agentIds;
+    mapping(bytes32 => Authorization) internal _authorizations; // EIP-3009 digest => who approved it
 
     bool private _locked;
 
@@ -77,6 +103,9 @@ contract KillswitchAccount is EIP712 {
     event GuardianChanged(address guardian);
     event AgentExecuted(bytes32 indexed agentId, uint64 nonce, address submitter, bool cosigned, uint256[] outflows);
     event OwnerExecuted(uint256 calls);
+    event TransferAuthorized(
+        bytes32 indexed agentId, address indexed token, address indexed to, uint256 value, uint256 validBefore, bytes32 nonce, bytes32 digest
+    );
 
     // ------------------------------------------------------------------ errors
     error NotOwner();
@@ -101,6 +130,9 @@ contract KillswitchAccount is EIP712 {
     error BadPeriod();
     error Reentrancy();
     error SimulationResult(uint256[] outflows);
+    error AuthorizationWindow();
+    error AgentOnly();
+    error TokenDomainMismatch(address token);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -244,7 +276,47 @@ contract KillswitchAccount is EIP712 {
         revert SimulationResult(outflows);
     }
 
+    /// @notice An agent pre-approves ONE exact EIP-3009 transfer (an x402 payment). Not callable directly: it
+    ///         is only ever a call inside an agent op (executeAsAgent), where it passes the allowlist (the agent
+    ///         needs token.transfer), counts in full against the cap at once, and needs a co-signature above
+    ///         the threshold, exactly like a transfer of the same amount.
+    function authorizeTransfer(address, address, uint256, uint256, uint256, bytes32) external pure {
+        revert AgentOnly();
+    }
+
+    /// @notice ERC-1271. The wallet "signs" only payments its agents approved through authorizeTransfer, and only
+    ///         while that agent is still live: a pause, revoke, re-key, expiry or kill-all voids them all.
+    ///         Anyone may ask (the token, or an x402 facilitator verifying first): an approved digest names one
+    ///         token by its own address (see authorizationDigest), so it is never valid as a payment in another.
+    function isValidSignature(bytes32 hash, bytes calldata) external view returns (bytes4) {
+        Authorization storage x = _authorizations[hash];
+        if (x.sessionKey == address(0)) return ERC1271_INVALID;
+        Agent storage a = _agents[x.agentId];
+        if (!a.exists || a.paused || a.epoch != epoch || x.epoch != epoch || a.sessionKey != x.sessionKey) return ERC1271_INVALID;
+        if (block.timestamp > a.validUntil) return ERC1271_INVALID;
+        return ERC1271_MAGIC;
+    }
+
     // ================================================================== views
+    /// @notice The EIP-3009 digest the token will ask isValidSignature about, for a payment from this wallet.
+    ///         Its domain is built here, with the token's own address as the verifying contract, and must match
+    ///         the domain the token reports: a token can't pass off a digest that would move a different token.
+    function authorizationDigest(address token, address to, uint256 value, uint256 validAfter, uint256 validBefore, bytes32 nonce)
+        public
+        view
+        returns (bytes32)
+    {
+        IEIP3009Token t = IEIP3009Token(token);
+        bytes32 domain = keccak256(
+            abi.encode(EIP712_DOMAIN_TYPEHASH, keccak256(bytes(t.name())), keccak256(bytes(t.version())), block.chainid, token)
+        );
+        if (t.DOMAIN_SEPARATOR() != domain) revert TokenDomainMismatch(token);
+        bytes32 structHash = keccak256(
+            abi.encode(TRANSFER_WITH_AUTHORIZATION_TYPEHASH, address(this), to, value, validAfter, validBefore, nonce)
+        );
+        return keccak256(abi.encodePacked("\x19\x01", domain, structHash));
+    }
+
     function opDigest(bytes32 agentId, Call[] calldata calls, uint256 nonce, uint256 deadline)
         public
         view
@@ -300,8 +372,18 @@ contract KillswitchAccount is EIP712 {
         // 1. allowlist
         for (uint256 i; i < calls.length; ++i) {
             Call calldata c = calls[i];
-            if (c.target == address(this)) revert SelfCallForbidden();
             bytes4 sel = c.data.length >= 4 ? bytes4(c.data[:4]) : bytes4(0);
+            if (c.target == address(this)) {
+                // the one call an agent may make on its own wallet: pre-approving an x402 payment
+                if (sel != this.authorizeTransfer.selector || c.value != 0) revert SelfCallForbidden();
+                (address token,,, uint256 validAfter, uint256 validBefore,) =
+                    abi.decode(c.data[4:], (address, address, uint256, uint256, uint256, bytes32));
+                if (!_allowed[agentId][token][TRANSFER]) revert CallNotAllowed(token, TRANSFER);
+                if (validBefore <= block.timestamp || validBefore > block.timestamp + MAX_AUTHORIZATION_TTL || validAfter >= validBefore) {
+                    revert AuthorizationWindow();
+                }
+                continue;
+            }
             if (!_allowed[agentId][c.target][sel]) revert CallNotAllowed(c.target, sel);
             // approve / increaseAllowance / setApprovalForAll may only name a contract the agent is
             // itself allowed to call: an allowance to an outside address could be spent later via
@@ -318,18 +400,24 @@ contract KillswitchAccount is EIP712 {
         uint256[] memory before = new uint256[](n);
         for (uint256 j; j < n; ++j) before[j] = _balance(limits[j].token);
 
-        // 3. execute
+        // 3. execute (an approved x402 payment moves nothing yet: it is counted as if it had)
+        uint256[] memory reserved = new uint256[](n);
         for (uint256 i; i < calls.length; ++i) {
+            if (calls[i].target == address(this)) {
+                (uint256 li, uint256 value) = _authorize(agentId, calls[i].data);
+                reserved[li] += value;
+                continue;
+            }
             (bool ok, bytes memory ret) = calls[i].target.call{value: calls[i].value}(calls[i].data);
             if (!ok) revert CallFailed(i, ret);
         }
 
-        // 4. measure real outflow, enforce caps
+        // 4. measure real outflow (plus approved payments), enforce caps
         outflows = new uint256[](n);
         for (uint256 j; j < n; ++j) {
             SpendLimit storage l = limits[j];
             uint256 afterBal = _balance(l.token);
-            uint256 out = before[j] > afterBal ? before[j] - afterBal : 0;
+            uint256 out = (before[j] > afterBal ? before[j] - afterBal : 0) + reserved[j];
             outflows[j] = out;
             if (out == 0) continue;
 
@@ -355,6 +443,18 @@ contract KillswitchAccount is EIP712 {
                 if (IERC20(token).allowance(address(this), spender) != 0) revert DanglingAllowance(token, spender);
             }
         }
+    }
+
+    /// @dev Records one approved EIP-3009 payment; returns the token's cap index and the amount to count.
+    function _authorize(bytes32 agentId, bytes calldata data) internal returns (uint256 li, uint256 value) {
+        (address token, address to, uint256 v, uint256 validAfter, uint256 validBefore, bytes32 nonce) =
+            abi.decode(data[4:], (address, address, uint256, uint256, uint256, bytes32));
+        li = _limitIndex(agentId, token); // a transfer rule exists only on a capped token (grant enforces it)
+        value = v;
+        bytes32 digest = authorizationDigest(token, to, v, validAfter, validBefore, nonce);
+        Agent storage a = _agents[agentId];
+        _authorizations[digest] = Authorization({agentId: agentId, sessionKey: a.sessionKey, epoch: a.epoch});
+        emit TransferAuthorized(agentId, token, to, v, validBefore, nonce, digest);
     }
 
     function _revertCosign(bytes32 agentId, uint256[] memory outflows) internal view {

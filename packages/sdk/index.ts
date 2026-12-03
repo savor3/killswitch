@@ -4,14 +4,25 @@
 import {
   createPublicClient,
   encodeFunctionData,
+  formatUnits,
   http,
   parseUnits,
+  toHex,
   type Address,
   type Hex,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { MockDEXAbi, MockERC20Abi } from "../../shared/abi.js";
-import { opTypedData, toWire, type Call, type TokenInfo } from "../../shared/protocol.js";
+import {
+  authorizeTransferCall,
+  opTypedData,
+  toWire,
+  X402_NETWORKS,
+  x402PaymentHeader,
+  type Call,
+  type TokenInfo,
+  type X402Requirement,
+} from "../../shared/protocol.js";
 
 export type AgentOptions = {
   relayUrl: string;
@@ -28,6 +39,31 @@ export type OpResult = {
   txHash?: string;
   paused?: boolean;
   remaining?: Record<string, string>;
+};
+
+export type X402Options = {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  /** The most this one request may cost, in whole units of the token the site asks for, e.g. "0.10". */
+  maxAmount?: string;
+  /** Why the agent is buying this, in plain words: the guardian compares it with what is paid. */
+  reason?: string;
+  /** If the payment is held for the owner, wait this long for their decision before giving up. */
+  waitForApprovalMs?: number;
+  /** How to fetch the site (default: the global fetch). A hosted server passes one that refuses internal addresses. */
+  fetch?: typeof fetch;
+};
+
+export type X402Result = {
+  paid: boolean;
+  status: number;
+  body: string;
+  price?: string;
+  payTo?: Address;
+  op?: OpResult;
+  settlement?: { success: boolean; transaction?: string; network?: string; payer?: string };
+  note?: string;
 };
 
 type Config = {
@@ -77,7 +113,7 @@ export function createKillswitchAgent(opts: AgentOptions) {
   }
 
   /** Sign and submit raw calls. `intent` is what the agent says it is doing; the guardian compares it with the real effect. */
-  async function send(calls: Call[], intent: string, ttlSec = 1800): Promise<OpResult> {
+  async function send(calls: Call[], intent: string, ttlSec = 1800, x402?: { url: string }): Promise<OpResult> {
     const c = await config();
     const st = await status();
     if (!st.exists) throw new Error("Killswitch: this agent has no permission on the wallet");
@@ -87,7 +123,7 @@ export function createKillswitchAgent(opts: AgentOptions) {
     );
     return api<OpResult>("/v1/ops", {
       method: "POST",
-      body: JSON.stringify({ account: opts.account, agentId: opts.agentId, calls: toWire(calls), deadline: deadline.toString(), signature, intent }),
+      body: JSON.stringify({ account: opts.account, agentId: opts.agentId, calls: toWire(calls), deadline: deadline.toString(), signature, intent, x402 }),
     });
   }
 
@@ -128,7 +164,72 @@ export function createKillswitchAgent(opts: AgentOptions) {
     return api<any>(`/v1/ops/${id}`);
   }
 
-  return { address: signer.address, config, status, balances, send, transfer, swap, waitForDecision };
+  /**
+   * Fetch a URL that may cost money (x402). If the site answers 402, the price it asks is approved through
+   * Killswitch like any payment (caps, allowlist, guardian, owner approval when held) and the request is sent
+   * again with the payment. The site, not the agent, says where the money goes; Killswitch decides whether it may.
+   */
+  async function payX402(url: string, o: X402Options = {}): Promise<X402Result> {
+    const c = await config();
+    const init: RequestInit = { method: o.method ?? "GET", headers: o.headers, body: o.body };
+    const get = o.fetch ?? fetch;
+    const first = await get(url, init);
+    if (first.status !== 402) return { paid: false, status: first.status, body: await first.text(), note: "no payment was asked" };
+
+    const ask = (await first.json().catch(() => null)) as { accepts?: X402Requirement[]; error?: string } | null;
+    const network = X402_NETWORKS[c.chainId];
+    const tokens = Object.values(c.tokens);
+    // only the "exact" scheme, on this wallet's network, in a token this wallet knows
+    const req = (ask?.accepts ?? []).find(
+      (r) => r.scheme === "exact" && (!network || r.network === network) && tokens.some((t) => t.address.toLowerCase() === r.asset?.toLowerCase()),
+    );
+    if (!req) {
+      const offered = (ask?.accepts ?? []).map((r) => `${r.scheme} on ${r.network}`).join(", ") || "nothing readable";
+      return { paid: false, status: 402, body: "", note: `this site asks for a payment this wallet can't make (it offers: ${offered}; this wallet pays on ${network ?? `chain ${c.chainId}`})` };
+    }
+    const t = tokens.find((x) => x.address.toLowerCase() === req.asset.toLowerCase())!;
+    const value = BigInt(req.maxAmountRequired);
+    const price = `${formatUnits(value, t.decimals)} ${t.symbol}`;
+    if (o.maxAmount !== undefined && value > parseUnits(o.maxAmount, t.decimals)) {
+      return { paid: false, status: 402, body: "", price, note: `the site asks ${price}, more than the ${o.maxAmount} ${t.symbol} you allowed for this request` };
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    // the wallet keeps an approval collectable for at most an hour; long enough for the owner to approve a held one
+    const ttl = Math.min(Math.max(req.maxTimeoutSeconds ?? 300, 120), 3000);
+    const authorization = {
+      from: opts.account,
+      to: req.payTo,
+      value: value.toString(),
+      validAfter: "0",
+      validBefore: String(now + ttl),
+      nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) as Hex,
+    };
+    const intent = `x402: pay ${price} for ${req.resource || url}${req.description ? ` (${req.description})` : ""}${o.reason ? `. ${o.reason}` : ""}`;
+    let op = await send([authorizeTransferCall(opts.account, t.address, authorization)], intent, ttl, { url: req.resource || url });
+    if (op.status === "held" && o.waitForApprovalMs) {
+      const after = await waitForDecision(op.id, o.waitForApprovalMs);
+      op = { ...op, status: after.status, txHash: after.tx_hash ?? undefined, reasons: after.reasons ?? op.reasons };
+    }
+    if (op.status !== "confirmed") return { paid: false, status: 402, body: "", price, op, note: `Killswitch did not approve the payment (${op.status})` };
+
+    // the wallet's "signature" is its own approval, checked on-chain through ERC-1271; the bytes only name the agent
+    const header = x402PaymentHeader({ network: req.network, authorization, signature: opts.agentId });
+    const paidRes = await get(url, { ...init, headers: { ...(o.headers ?? {}), "X-PAYMENT": header } });
+    const receipt = paidRes.headers.get("x-payment-response");
+    return {
+      paid: paidRes.ok,
+      status: paidRes.status,
+      body: await paidRes.text(),
+      price,
+      payTo: req.payTo,
+      op,
+      settlement: receipt ? JSON.parse(atob(receipt)) : undefined,
+      note: paidRes.ok ? undefined : "the site refused the payment after Killswitch approved it; the approval expires unused",
+    };
+  }
+
+  return { address: signer.address, config, status, balances, send, transfer, swap, payX402, waitForDecision };
 }
 
 export type KillswitchAgent = ReturnType<typeof createKillswitchAgent>;

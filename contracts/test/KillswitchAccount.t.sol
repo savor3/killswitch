@@ -7,6 +7,31 @@ import {KillswitchFactory} from "../src/KillswitchFactory.sol";
 import {MockERC20} from "../src/mocks/MockERC20.sol";
 import {MockDEX} from "../src/mocks/MockDEX.sol";
 
+/// A fake token that claims USDC's EIP-712 domain (name, version and domain separator), to try to borrow its digests.
+contract EvilToken {
+    MockERC20 immutable real;
+
+    constructor(MockERC20 real_) {
+        real = real_;
+    }
+
+    function name() external view returns (string memory) {
+        return real.name();
+    }
+
+    function version() external view returns (string memory) {
+        return real.version();
+    }
+
+    function DOMAIN_SEPARATOR() external view returns (bytes32) {
+        return real.DOMAIN_SEPARATOR();
+    }
+
+    function balanceOf(address) external pure returns (uint256) {
+        return 0;
+    }
+}
+
 contract KillswitchAccountTest is Test {
     KillswitchFactory factory;
     KillswitchAccount acct;
@@ -277,6 +302,228 @@ contract KillswitchAccountTest is Test {
             try this.execExternal(PAYER, _payCalls(attacker, amt), true) {
                 total += amt;
             } catch {}
+        }
+        assertLe(total, 50e6);
+        assertEq(usdc.balanceOf(attacker), total);
+    }
+
+    // ---------------------------------------------------------------- x402 (EIP-3009 payments approved in advance)
+    uint256 constant VA = 0;
+
+    function _authCalls(address to, uint256 amt, uint256 validBefore, bytes32 nonce)
+        internal
+        view
+        returns (KillswitchAccount.Call[] memory c)
+    {
+        c = new KillswitchAccount.Call[](1);
+        c[0] = KillswitchAccount.Call(
+            address(acct), 0, abi.encodeCall(acct.authorizeTransfer, (address(usdc), to, amt, VA, validBefore, nonce))
+        );
+    }
+
+    /// the seller (or its facilitator) collects: the token asks the wallet, through ERC-1271
+    function _collect(address to, uint256 amt, uint256 validBefore, bytes32 nonce) internal {
+        vm.prank(to);
+        usdc.transferWithAuthorization(address(acct), to, amt, VA, validBefore, nonce, abi.encodePacked(PAYER));
+    }
+
+    function test_x402PaymentWithinCap() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("n1")), false);
+        // counted at once, before anything moves
+        (uint256 used,,) = acct.spent(PAYER, address(usdc));
+        assertEq(used, 5e6);
+        assertEq(usdc.balanceOf(vendor), 0);
+        _collect(vendor, 5e6, vb, keccak256("n1"));
+        assertEq(usdc.balanceOf(vendor), 5e6);
+        assertEq(usdc.balanceOf(address(acct)), 995e6);
+        (used,,) = acct.spent(PAYER, address(usdc));
+        assertEq(used, 5e6); // collecting does not count it twice
+    }
+
+    function test_x402CountsAgainstCap() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 40e6, vb, keccak256("a")), true);
+        vm.expectRevert(abi.encodeWithSelector(KillswitchAccount.CapExceeded.selector, address(usdc), 55e6, 50e6));
+        this.execExternal(PAYER, _authCalls(vendor, 15e6, vb, keccak256("b")), false);
+        // and a plain transfer shares the same cap
+        vm.expectRevert(abi.encodeWithSelector(KillswitchAccount.CapExceeded.selector, address(usdc), 51e6, 50e6));
+        this.execExternal(PAYER, _payCalls(vendor, 11e6), false);
+    }
+
+    function test_x402CosignAboveThreshold() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        vm.expectRevert(abi.encodeWithSelector(KillswitchAccount.CosignRequired.selector, address(usdc), 30e6, 20e6));
+        this.execExternal(PAYER, _authCalls(vendor, 30e6, vb, keccak256("c")), false);
+        _exec(PAYER, _authCalls(vendor, 30e6, vb, keccak256("c")), true);
+        _collect(vendor, 30e6, vb, keccak256("c"));
+        assertEq(usdc.balanceOf(vendor), 30e6);
+    }
+
+    function test_x402OnlyTheExactPaymentIsValid() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("x")), false);
+        // more money, another receiver, another nonce, another deadline: none was approved
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(vendor, 6e6, vb, keccak256("x"));
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(attacker, 5e6, vb, keccak256("x"));
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(vendor, 5e6, vb, keccak256("y"));
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(vendor, 5e6, vb + 1, keccak256("x"));
+        assertEq(usdc.balanceOf(vendor), 0);
+        assertEq(usdc.balanceOf(attacker), 0);
+    }
+
+    function test_x402CollectedOnlyOnce() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("once")), false);
+        _collect(vendor, 5e6, vb, keccak256("once"));
+        vm.expectRevert(MockERC20.AuthorizationUsedAlready.selector);
+        _collect(vendor, 5e6, vb, keccak256("once"));
+        assertEq(usdc.balanceOf(vendor), 5e6);
+    }
+
+    function test_x402ExpiresAtValidBefore() public {
+        uint256 vb = block.timestamp + 5 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("late")), false);
+        vm.warp(vb);
+        vm.expectRevert(MockERC20.AuthorizationExpired.selector);
+        _collect(vendor, 5e6, vb, keccak256("late"));
+    }
+
+    function test_x402NeedsTheTransferRule() public {
+        // the trader may approve and swap, not pay: it may not approve an x402 payment either
+        uint256 vb = block.timestamp + 10 minutes;
+        vm.expectRevert(abi.encodeWithSelector(KillswitchAccount.CallNotAllowed.selector, address(usdc), usdc.transfer.selector));
+        this.execExternal(TRADER, _authCalls(vendor, 1e6, vb, keccak256("t")), false);
+    }
+
+    function test_x402WindowIsShort() public {
+        vm.expectRevert(KillswitchAccount.AuthorizationWindow.selector);
+        this.execExternal(PAYER, _authCalls(vendor, 1e6, block.timestamp + 2 hours, keccak256("w")), false);
+        vm.expectRevert(KillswitchAccount.AuthorizationWindow.selector);
+        this.execExternal(PAYER, _authCalls(vendor, 1e6, block.timestamp, keccak256("w")), false);
+    }
+
+    function test_x402VoidOncePaused() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("p")), false);
+        vm.prank(guardian);
+        acct.pause(PAYER);
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(vendor, 5e6, vb, keccak256("p"));
+        vm.prank(owner);
+        acct.unpause(PAYER);
+        _collect(vendor, 5e6, vb, keccak256("p")); // still within its window once resumed
+        assertEq(usdc.balanceOf(vendor), 5e6);
+    }
+
+    function test_x402VoidAfterKillAll() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("k")), false);
+        vm.prank(owner);
+        acct.killAll();
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(vendor, 5e6, vb, keccak256("k"));
+    }
+
+    function test_x402VoidAfterRevokeAndRegrant() public {
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("r")), false);
+        vm.prank(owner);
+        acct.revoke(PAYER);
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(vendor, 5e6, vb, keccak256("r"));
+        // granted again under a new key: the old approval stays void
+        KillswitchAccount.CallRule[] memory r2 = new KillswitchAccount.CallRule[](1);
+        r2[0] = KillswitchAccount.CallRule(address(usdc), usdc.transfer.selector);
+        KillswitchAccount.SpendLimit[] memory l2 = new KillswitchAccount.SpendLimit[](1);
+        l2[0] = KillswitchAccount.SpendLimit(address(usdc), 50e6, 20e6, 1 days);
+        vm.prank(owner);
+        acct.grant(PAYER, "payer", vm.addr(0xC0DE), uint48(block.timestamp + 7 days), r2, l2);
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(vendor, 5e6, vb, keccak256("r"));
+    }
+
+    function test_x402AnyVerifierMayAsk() public {
+        // an x402 facilitator checks the "signature" before it collects, often through a helper contract
+        uint256 vb = block.timestamp + 10 minutes;
+        _exec(PAYER, _authCalls(vendor, 5e6, vb, keccak256("tok")), false);
+        bytes32 d = acct.authorizationDigest(address(usdc), vendor, 5e6, VA, vb, keccak256("tok"));
+        vm.prank(address(usdc));
+        assertEq(acct.isValidSignature(d, ""), bytes4(0x1626ba7e));
+        vm.prank(makeAddr("facilitator-helper"));
+        assertEq(acct.isValidSignature(d, ""), bytes4(0x1626ba7e));
+        // nothing else is ever "signed"
+        assertEq(acct.isValidSignature(keccak256("anything"), ""), bytes4(0xffffffff));
+        // and the approval is only good for that token: the same payment in WETH was never approved
+        assertTrue(acct.authorizationDigest(address(weth), vendor, 5e6, VA, vb, keccak256("tok")) != d);
+    }
+
+    function test_x402FakeTokenCannotPassAsUsdc() public {
+        // the owner was tricked into allowing payments in a fake token that reports USDC's EIP-712 domain:
+        // approving a "payment" in it would otherwise yield a digest USDC accepts, charged to the fake's cap
+        EvilToken evil = new EvilToken(usdc);
+        KillswitchAccount.CallRule[] memory r = new KillswitchAccount.CallRule[](1);
+        r[0] = KillswitchAccount.CallRule(address(evil), usdc.transfer.selector);
+        KillswitchAccount.SpendLimit[] memory l = new KillswitchAccount.SpendLimit[](1);
+        l[0] = KillswitchAccount.SpendLimit(address(evil), type(uint128).max, type(uint128).max, 1 days);
+        bytes32 EVIL = keccak256("evil");
+        vm.prank(owner);
+        acct.grant(EVIL, "evil", agentKey, uint48(block.timestamp + 1 days), r, l);
+
+        uint256 vb = block.timestamp + 10 minutes;
+        KillswitchAccount.Call[] memory c = new KillswitchAccount.Call[](1);
+        c[0] = KillswitchAccount.Call(
+            address(acct), 0, abi.encodeCall(acct.authorizeTransfer, (address(evil), attacker, 1000e6, VA, vb, keccak256("e")))
+        );
+        vm.expectRevert(abi.encodeWithSelector(KillswitchAccount.TokenDomainMismatch.selector, address(evil)));
+        this.execExternal(EVIL, c, false);
+        vm.expectRevert(MockERC20.InvalidSignature.selector);
+        _collect(attacker, 1000e6, vb, keccak256("e"));
+        assertEq(usdc.balanceOf(attacker), 0);
+    }
+
+    function test_x402NotCallableDirectly() public {
+        vm.expectRevert(KillswitchAccount.AgentOnly.selector);
+        acct.authorizeTransfer(address(usdc), vendor, 1e6, 0, block.timestamp + 60, bytes32(0));
+    }
+
+    function test_otherSelfCallsStillForbidden() public {
+        KillswitchAccount.Call[] memory c = new KillswitchAccount.Call[](1);
+        c[0] = KillswitchAccount.Call(address(acct), 0, abi.encodeCall(acct.revoke, (TRADER)));
+        vm.expectRevert(KillswitchAccount.SelfCallForbidden.selector);
+        this.execExternal(PAYER, c, false);
+    }
+
+    function test_x402SimulateCountsIt() public {
+        uint256[] memory expected = new uint256[](1);
+        expected[0] = 7e6;
+        vm.expectRevert(abi.encodeWithSelector(KillswitchAccount.SimulationResult.selector, expected));
+        acct.simulate(PAYER, _authCalls(vendor, 7e6, block.timestamp + 10 minutes, keccak256("s")));
+        (uint256 used,,) = acct.spent(PAYER, address(usdc));
+        assertEq(used, 0);
+    }
+
+    /// fuzz: transfers and x402 payments together never move more than the cap
+    function testFuzz_x402AndTransfersNeverExceedCap(uint96[6] memory amts, bool[6] memory viaX402) public {
+        uint256 total;
+        uint256 vb = block.timestamp + 10 minutes;
+        for (uint256 i; i < amts.length; ++i) {
+            uint256 amt = bound(amts[i], 1, 200e6);
+            if (viaX402[i]) {
+                bytes32 nonce = keccak256(abi.encode(i));
+                try this.execExternal(PAYER, _authCalls(attacker, amt, vb, nonce), true) {
+                    _collect(attacker, amt, vb, nonce);
+                    total += amt;
+                } catch {}
+            } else {
+                try this.execExternal(PAYER, _payCalls(attacker, amt), true) {
+                    total += amt;
+                } catch {}
+            }
         }
         assertLe(total, 50e6);
         assertEq(usdc.balanceOf(attacker), total);

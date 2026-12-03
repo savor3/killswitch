@@ -1,7 +1,9 @@
 // Shared protocol helpers used by the relay, SDK, MCP server, dashboard and demo.
 import {
   decodeErrorResult,
+  decodeFunctionData,
   encodeAbiParameters,
+  encodeFunctionData,
   formatUnits,
   keccak256,
   type Address,
@@ -118,6 +120,8 @@ export function explainRevert(dep: Deployment, data: Hex | undefined): { name: s
       NativeValueNotAllowed: () => "agent may not send ETH",
       CallFailed: () => `call #${a[0]} failed inside the target contract`,
       Reentrancy: () => "re-entrancy blocked",
+      AuthorizationWindow: () => "x402 payment window must end within the next hour",
+      AgentOnly: () => "x402 payments can only be approved inside an agent operation",
     };
     return { name: err.errorName, args: a, human: human[err.errorName]?.() ?? err.errorName };
   } catch {
@@ -126,6 +130,71 @@ export function explainRevert(dep: Deployment, data: Hex | undefined): { name: s
 }
 
 export const short = (a: string) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : "");
+
+// ------------------------------------------------------------------ x402
+// An x402 seller answers 402 with what it wants (PaymentRequirements); the buyer pays with an EIP-3009
+// TransferWithAuthorization. A Killswitch wallet "signs" it by approving that one payment in an agent op
+// (KillswitchAccount.authorizeTransfer), so the owner's caps, allowlist and guardian review apply to it.
+
+/** x402's network names for the chains Killswitch runs on. */
+export const X402_NETWORKS: Record<number, string> = {
+  1: "ethereum",
+  8453: "base",
+  84532: "base-sepolia",
+  11155111: "sepolia",
+  31337: "localhost",
+};
+
+export type X402Requirement = {
+  scheme: string;
+  network: string;
+  maxAmountRequired: string;
+  resource: string;
+  description?: string;
+  mimeType?: string;
+  payTo: Address;
+  maxTimeoutSeconds?: number;
+  asset: Address;
+  extra?: Record<string, unknown>;
+};
+
+export type X402Authorization = { from: Address; to: Address; value: string; validAfter: string; validBefore: string; nonce: Hex };
+
+/** What the agent op carries: one call on the wallet itself that approves exactly this payment. */
+export function authorizeTransferCall(account: Address, token: Address, a: Omit<X402Authorization, "from">): Call {
+  return {
+    target: account,
+    value: 0n,
+    data: encodeFunctionData({
+      abi: KillswitchAccountAbi,
+      functionName: "authorizeTransfer",
+      args: [token, a.to, BigInt(a.value), BigInt(a.validAfter), BigInt(a.validBefore), a.nonce],
+    }),
+  };
+}
+
+/** Reads an authorizeTransfer call back, or null if the call is something else. */
+export function decodeAuthorizeTransfer(account: Address, c: Call) {
+  if (c.target.toLowerCase() !== account.toLowerCase()) return null;
+  try {
+    const d = decodeFunctionData({ abi: KillswitchAccountAbi, data: c.data });
+    if (d.functionName !== "authorizeTransfer") return null;
+    const [token, to, value, validAfter, validBefore, nonce] = d.args as [Address, Address, bigint, bigint, bigint, Hex];
+    return { token, to, value, validAfter, validBefore, nonce };
+  } catch {
+    return null;
+  }
+}
+
+/** The X-PAYMENT header an x402 seller expects: base64 JSON with the authorization and its "signature". */
+export function x402PaymentHeader(p: { network: string; authorization: X402Authorization; signature: Hex }): string {
+  const body = { x402Version: 1, scheme: "exact", network: p.network, payload: { signature: p.signature, authorization: p.authorization } };
+  return btoa(JSON.stringify(body)); // ASCII only: addresses, numbers and hex
+}
+
+export function parseX402Header(header: string): { x402Version: number; scheme: string; network: string; payload: { signature: Hex; authorization: X402Authorization } } {
+  return JSON.parse(atob(header));
+}
 
 /** Well-known Anvil dev keys. Local chain only — never use on a real network. */
 export const ANVIL_KEYS = {

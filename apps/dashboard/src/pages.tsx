@@ -1,12 +1,12 @@
 // The four pages and the first run. Home leads with where things stand and what needs you; Agents and Activity
 // are lists you open into the detail drawer; Settings is grouped rows.
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { App } from "./App";
 import { Aurora } from "./aurora";
 import { Logo } from "./brand";
 import { ConnectStep } from "./connect";
-import { Btn, Copy, Empty, Identicon, Meter, Seg, Sq, St, Tween, useArrivals, useNow, type Tone } from "./kit";
-import { HOME_URL, ago, chainOf, ownerName, short, type Agent, type Config, type Op, type Owner, type WalletInfo } from "./lib";
+import { Btn, Copy, Empty, Identicon, Meter, Seg, Sq, St, Tween, toasts, useArrivals, useNow, type Tone } from "./kit";
+import { HOME_URL, ago, api, chainOf, ownerName, short, type Agent, type Config, type Op, type Owner, type WalletInfo } from "./lib";
 import {
   Icon, agentKind, agentState, balanceUsd, dayKey, dayLabel, decOf, exposureUsd, humanSummary, num, opState, opsCsv,
   plural, toNum, tpl, until, usd, type TemplateId,
@@ -522,6 +522,21 @@ export function SettingsPage({ app }: { app: App }) {
           </Kv>
         </div>
       </Set>
+      <Set
+        title="Connected AI apps"
+        text="Assistants that use your wallet through a link (claude.ai, ChatGPT and others), each through its own agent with its own limits. Disconnecting cuts it off at once and destroys its key."
+      >
+        <div className="group kvs">
+          <Kv k="Connector link (claude.ai, ChatGPT → Settings → Connectors → Add)" mono={MCP_URL} />
+        </div>
+        <Connections app={app} />
+      </Set>
+      <Set
+        title="Paid sites (x402)"
+        text="Sites and APIs your agents have paid per request, and the wallet each one is paid at. If a site suddenly asks to be paid somewhere else, the guardian stops the payment and pauses the agent. Forget a site only if you know it really moved."
+      >
+        <PaidSites app={app} />
+      </Set>
       <Set title="Notifications" text="Alerts always show in the app and under the bell. A browser notification reaches you when this tab is in the background.">
         <div className="group kvs">
           <Kv k="When an agent needs you">
@@ -548,6 +563,95 @@ export function SettingsPage({ app }: { app: App }) {
           <Layer n={3} title="Kill switch" text="One signature voids every agent's access at once." />
         </div>
       </Set>
+    </div>
+  );
+}
+
+/** The hosted MCP server's address: the site this app is served from, at /mcp. */
+const MCP_URL = `${location.origin}/mcp`;
+
+type Connection = { id: string; client: string; agentId: string; label: string; createdAt: number; lastUsed: number | null };
+
+function Connections({ app }: { app: App }) {
+  const [list, setList] = useState<Connection[] | null>(null);
+  const [busy, setBusy] = useState("");
+  const load = () =>
+    api<{ connections: Connection[] }>(`/v1/accounts/${app.account}/connections`)
+      .then((r) => setList(r.connections))
+      .catch(() => setList([]));
+  useEffect(() => {
+    load();
+  }, [app.account]);
+  const disconnect = async (x: Connection) => {
+    setBusy(x.id);
+    try {
+      const w = app.owner.wallet;
+      const signature = await w.signMessage({ account: w.account!, message: `Killswitch: disconnect ${x.client} (${x.id}) from wallet ${app.account}` });
+      await api(`/v1/accounts/${app.account}/connections/${x.id}/revoke`, { method: "POST", body: JSON.stringify({ signature }) });
+      toasts.show({ tone: "ok", text: `${x.client} is disconnected. Its agent "${x.label}" can't act any more; remove it from Agents to tidy up.` });
+      await load();
+    } catch (e: any) {
+      toasts.show({ tone: "bad", text: e?.shortMessage ?? e?.message ?? "Could not disconnect" });
+    } finally {
+      setBusy("");
+    }
+  };
+  if (list === null) return <p className="fine">Loading…</p>;
+  if (!list.length)
+    return <Empty title="No AI apps connected" text="Add Killswitch as a connector in claude.ai or ChatGPT with this site's /mcp link; it asks you here to approve." />;
+  return (
+    <div className="group kvs">
+      {list.map((x) => (
+        <Kv key={x.id} k={x.client}>
+          <span>
+            agent “{x.label}” · {x.lastUsed ? `used ${ago(x.lastUsed)}` : "not used yet"}
+          </span>
+          <Btn kind="ghost" size="sm" disabled={!!busy} onClick={() => disconnect(x)}>
+            {busy === x.id ? "Signing…" : "Disconnect"}
+          </Btn>
+        </Kv>
+      ))}
+    </div>
+  );
+}
+
+function PaidSites({ app }: { app: App }) {
+  const [sites, setSites] = useState<{ host: string; payTo: string }[] | null>(null);
+  const [busy, setBusy] = useState("");
+  const load = () =>
+    api<{ sites: { host: string; payTo: string }[] }>(`/v1/accounts/${app.account}/x402-sites`)
+      .then((r) => setSites(r.sites))
+      .catch(() => setSites([]));
+  useEffect(() => {
+    load();
+  }, [app.account]);
+  const forget = async (host: string) => {
+    setBusy(host);
+    try {
+      const w = app.owner.wallet;
+      const signature = await w.signMessage({ account: w.account!, message: `Killswitch: forget paid site ${host} on ${app.account}` });
+      await api(`/v1/accounts/${app.account}/x402-sites/forget`, { method: "POST", body: JSON.stringify({ host, signature }) });
+      toasts.show({ tone: "ok", text: `${host} forgotten. Its next payment is checked as a new site.` });
+      await load();
+    } catch (e: any) {
+      toasts.show({ tone: "bad", text: e?.shortMessage ?? e?.message ?? "Could not forget the site" });
+    } finally {
+      setBusy("");
+    }
+  };
+  if (sites === null) return <p className="fine">Loading…</p>;
+  if (!sites.length)
+    return <Empty title="No paid sites yet" text="When an agent pays an x402 API (pay-per-use template), the site shows here." />;
+  return (
+    <div className="group kvs">
+      {sites.map((s) => (
+        <Kv key={s.host} k={s.host}>
+          <span className="mono" title={s.payTo}>{short(s.payTo)}</span>
+          <Btn kind="ghost" size="sm" disabled={!!busy} onClick={() => forget(s.host)}>
+            {busy === s.host ? "Signing…" : "Forget"}
+          </Btn>
+        </Kv>
+      ))}
     </div>
   );
 }

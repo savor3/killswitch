@@ -88,6 +88,9 @@ export function nameAddress(cfg: Config, a: string) {
 }
 
 export function humanSummary(cfg: Config, s: string) {
+  // an x402 payment: "x402: pay 0.01 USDC to 0x9965…A4dc (api.example.com)" reads as the site it pays
+  const x = s.match(/^x402: pay (.+?) to (\S+)(?: \((.+)\))?$/);
+  if (x) return `Pay ${x[3] ?? x[2]} ${x[1]} (x402 paid API)`;
   let parts = s.split(" + ");
   if (parts.some((p) => p.startsWith("swap"))) parts = parts.filter((p) => !p.startsWith("approve "));
   let out = parts.join(", then ");
@@ -96,6 +99,7 @@ export function humanSummary(cfg: Config, s: string) {
 }
 
 export function opKind(op: Op) {
+  if (op.summary.startsWith("x402")) return "zap";
   if (op.summary.includes("swap")) return "swap";
   if (op.summary.startsWith("send")) return "send";
   return "zap";
@@ -146,9 +150,9 @@ export const TEMPLATES: Template[] = [
   },
   {
     id: "api", title: "Pay-per-use", icon: "zap", label: "Research agent",
-    blurb: "Tiny payments for APIs, data and tools. A tight daily budget.",
+    blurb: "Tiny payments for APIs, data and tools, including x402 paid APIs. A tight daily budget.",
     cap: "5", cosign: "2", caps: ["1", "5", "10"],
-    can: ["Send small USDC payments"],
+    can: ["Pay x402 APIs and data sites per request", "Send small USDC payments"],
     cant: ["Trade or swap", "Spend more than the budget"],
   },
 ];

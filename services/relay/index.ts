@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { streamSSE } from "hono/streaming";
-import { formatEther, isAddress, isHex, parseEther, type Address, type Hex } from "viem";
+import { formatEther, isAddress, isHex, parseEther, recoverMessageAddress, type Address, type Hex } from "viem";
 import { KillswitchFactoryAbi } from "../../shared/abi.js";
 import { fmt, fromWire, json, tokenByAddress, type WireCall } from "../../shared/protocol.js";
 import * as chain from "./chain.js";
@@ -13,6 +13,7 @@ import * as store from "./db.js";
 import { bus, ClientError, decide, submit } from "./guardian.js";
 import { llmEnabled } from "./llm.js";
 import { startWatcher } from "./watcher.js";
+import { mountRemote } from "./remote.js";
 
 const { dep } = chain;
 const app = new Hono();
@@ -134,7 +135,7 @@ app.get("/v1/accounts/:account/agents/:id", async (c) => {
 });
 
 app.post("/v1/ops", async (c) => {
-  const b = await c.req.json<{ account: string; agentId: string; calls: WireCall[]; deadline: string; signature: string; intent?: string }>();
+  const b = await c.req.json<{ account: string; agentId: string; calls: WireCall[]; deadline: string; signature: string; intent?: string; x402?: { url?: string } }>();
   if (!Array.isArray(b.calls) || b.calls.length === 0 || b.calls.length > 8) throw new ClientError("calls must be 1..8 items");
   const result = await submit({
     account: addr(b.account),
@@ -143,6 +144,7 @@ app.post("/v1/ops", async (c) => {
     deadline: BigInt(b.deadline),
     signature: b.signature as Hex,
     intent: b.intent ?? null,
+    x402: b.x402?.url ? { url: String(b.x402.url) } : null,
   });
   return send(c, result);
 });
@@ -171,6 +173,26 @@ app.post("/v1/ops/:id/decision", async (c) => {
   return send(c, await decide(c.req.param("id"), !!b.approve, b.signature as Hex));
 });
 
+// x402: the paid sites this wallet's agents have paid, each with the wallet it is paid at. The guardian stops a
+// payment when a known site suddenly asks to be paid elsewhere; the owner can forget a site that moved for real.
+app.get("/v1/accounts/:account/x402-sites", (c) => {
+  const prefix = `x402site:${addr(c.req.param("account")).toLowerCase()}:`;
+  return send(c, { sites: store.kvList(prefix).map((r) => ({ host: r.k.slice(prefix.length), payTo: r.v })) });
+});
+
+app.post("/v1/accounts/:account/x402-sites/forget", async (c) => {
+  const account = addr(c.req.param("account"));
+  const b = await c.req.json<{ host: string; signature: string }>();
+  const host = String(b.host ?? "").toLowerCase();
+  const { owner } = await chain.readAccount(account).catch(() => {
+    throw new ClientError("not a Killswitch account");
+  });
+  const signer = await recoverMessageAddress({ message: `Killswitch: forget paid site ${host} on ${account}`, signature: b.signature as Hex }).catch(() => null);
+  if (!signer || signer.toLowerCase() !== owner.toLowerCase()) throw new ClientError("signature is not from the account owner");
+  store.kvDelete(`x402site:${account.toLowerCase()}:${host}`);
+  return send(c, { forgotten: host });
+});
+
 app.get("/v1/alerts", (c) => send(c, { alerts: store.listAlerts(addr(c.req.query("account") ?? "")) }));
 
 app.get("/v1/stream", (c) => {
@@ -189,6 +211,9 @@ app.get("/v1/stream", (c) => {
     }
   });
 });
+
+// The hosted MCP server and its OAuth sign-in (claude.ai, ChatGPT): see remote.ts.
+mountRemote(app);
 
 // Hosted mode: serve the built dashboard from the same origin.
 const staticDir = process.env.KS_STATIC ?? "dist/dashboard";
