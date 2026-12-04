@@ -107,6 +107,7 @@ export function opKind(op: Op) {
 
 export const RULE_TEXT: Record<string, string> = {
   "USDC.transfer": "Send USDC",
+  "cUSDC.transfer": "Pay in Circle USDC (x402 APIs)",
   "WETH.transfer": "Send WETH",
   "USDC.approve": "Let the exchange use USDC",
   "WETH.approve": "Let the exchange use WETH",
@@ -175,6 +176,11 @@ export function buildGrant(cfg: Config, t: TemplateId, cap: string, cosign: stri
     rules = [{ target: T.USDC.address, selector: APPROVE }, { target: cfg.dex, selector: swap }];
   } else {
     rules = [{ target: T.USDC.address, selector: TRANSFER }];
+    // pay-per-use pays x402 APIs, which ask for Circle's USDC: the same cap for it, where the network has it
+    if (t === "api" && T.CUSDC) {
+      rules.push({ target: T.CUSDC.address, selector: TRANSFER });
+      limits.push({ token: T.CUSDC.address, maxPerPeriod: u(cap), cosignAbove: u(cosign), period: day });
+    }
   }
   return { rules, limits };
 }

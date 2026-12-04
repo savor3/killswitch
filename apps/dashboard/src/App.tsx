@@ -75,7 +75,7 @@ export function App() {
   const [info, setInfo] = useState<AccountInfo | null>(null);
   const [ops, setOps] = useState<Op[]>([]);
   const [alerts, setAlerts] = useState<Alert[]>([]);
-  const [prices, setPrices] = useState<Prices>({ USDC: 1 });
+  const [prices, setPrices] = useState<Prices>({ USDC: 1, cUSDC: 1 });
   const [busy, setBusy] = useState<string | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
@@ -209,7 +209,7 @@ export function App() {
   useEffect(() => {
     if (!cfg || !pub) return;
     pub.readContract({ address: cfg.dex, abi: MockDEXAbi as any, functionName: "quote", args: [cfg.tokens.WETH.address, 10n ** 18n] })
-      .then((out) => { const p = Number(out as bigint) / 1e6; setPrices({ USDC: 1, WETH: p, ETH: p }); })
+      .then((out) => { const p = Number(out as bigint) / 1e6; setPrices({ USDC: 1, cUSDC: 1, WETH: p, ETH: p }); })
       .catch(() => {});
   }, [cfg, pub]);
 

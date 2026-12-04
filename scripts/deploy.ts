@@ -45,6 +45,11 @@ const dep: Deployment = {
   tokens: {
     USDC: { symbol: "USDC", address: usdc, decimals: 6 },
     WETH: { symbol: "WETH", address: weth, decimals: 18 },
+    // Circle's own test USDC, beside our mintable one, for x402: real x402 sellers ask to be paid in it. It can't be
+    // minted here; it comes from Circle's faucet. e.g. Base Sepolia: KS_CIRCLE_USDC=0x036CbD53842c5426634e7929541eC2318f3dCF7e
+    ...(process.env.KS_CIRCLE_USDC
+      ? { CUSDC: { symbol: "cUSDC", address: process.env.KS_CIRCLE_USDC as Address, decimals: 6 } }
+      : {}),
   },
   deployedAt: Number(await pub.getBlockNumber()),
 };
