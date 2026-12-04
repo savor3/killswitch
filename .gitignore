@@ -13,3 +13,4 @@ dist/
 
 # local npm pack output
 packages/mcp/*.tgz
+packages/agentkit/*.tgz

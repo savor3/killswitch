@@ -19,7 +19,9 @@
     "traffic": "tsx scripts/traffic.ts",
     "mcp:smoke": "tsx scripts/mcp-smoke.ts",
     "test": "cd contracts && forge test",
-    "build": "vite build --config apps/dashboard/vite.config.ts"
+    "build": "vite build --config apps/dashboard/vite.config.ts",
+    "agentkit:package": "node scripts/build-agentkit-package.mjs",
+    "agentkit:pack": "node scripts/build-agentkit-package.mjs && cd packages/agentkit && npm pack"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

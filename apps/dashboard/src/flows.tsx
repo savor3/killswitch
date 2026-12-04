@@ -271,7 +271,7 @@ function NewAgent({ app, open, onClose, onSubmit, forApp: forAppNow = null }: {
 // or build. VITE_KS_MCP_TGZ points at a local `npm run mcp:pack` tarball, to try the flow before it is published.
 const MCP_TGZ = (import.meta.env.VITE_KS_MCP_TGZ as string | undefined) || "";
 const NPX_ARGS = MCP_TGZ ? ["-y", "-p", MCP_TGZ, "killswitch-wallet-mcp"] : ["-y", "killswitch-wallet-mcp"];
-type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "other" | "sdk";
+type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "agentkit" | "other" | "sdk";
 
 function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: Created | null; onClose: () => void }) {
   const c = useLatest(cNow);
@@ -329,6 +329,19 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
     vscode: (k) => JSON.stringify({ servers: { [name]: { type: "stdio", ...plain, env: envObj(k) } } }, null, 2),
     codex: (k) => `codex mcp add ${name} ${envPairs.map(([n, v]) => `--env ${n}=${n === "KS_SESSION_KEY" ? k : v}`).join(" ")} -- npx ${npx}`,
     other: (k) => JSON.stringify({ mcpServers: { [name]: { ...plain, env: envObj(k) } } }, null, 2),
+    agentkit: (k) =>
+      [
+        "# npm install killswitch-agentkit @coinbase/agentkit zod@3",
+        ...envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`),
+        "",
+        'import { AgentKit } from "@coinbase/agentkit";',
+        'import { killswitchActionProvider, killswitchConfigFromEnv, killswitchWalletProvider } from "killswitch-agentkit";',
+        "const killswitch = killswitchConfigFromEnv();",
+        "const agentkit = await AgentKit.from({",
+        "  walletProvider: await killswitchWalletProvider(killswitch),",
+        "  actionProviders: [killswitchActionProvider(killswitch)],",
+        "});",
+      ].join("\n"),
     sdk: (k) => envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`).join("\n"),
   };
   const help: Record<ConnectTab, string> = {
@@ -338,11 +351,12 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
     vscode: "Click Install in VS Code and confirm (GitHub Copilot agent mode). Or paste the JSON into .vscode/mcp.json.",
     codex: "One line: paste it in your terminal, then start codex and ask: “check my wallet”.",
     other: "For any other app that supports MCP: add this server to its MCP settings.",
+    agentkit: "Coinbase AgentKit: put the values in your agent's environment and add the Killswitch action provider. Your agent gets wallet_status, wallet_send, wallet_swap and wallet_pay_x402.",
     sdk: "Put these in your agent's environment and use createKillswitchAgent() from packages/sdk.",
   };
   const label: Record<ConnectTab, string> = {
     code: "Terminal", desktop: "claude_desktop_config.json", cursor: "mcp.json", vscode: ".vscode/mcp.json",
-    codex: "Terminal", other: "MCP config", sdk: "Environment",
+    codex: "Terminal", agentkit: "Environment + agent.ts", other: "MCP config", sdk: "Environment",
   };
   const link = tab === "cursor" ? { href: cursorLink(c.key), text: "Add to Cursor" } : tab === "vscode" ? { href: vscodeLink(c.key), text: "Install in VS Code" } : null;
   const copy = () => {
@@ -367,6 +381,7 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
           { id: "vscode", label: "VS Code" },
           { id: "codex", label: "Codex" },
           { id: "other", label: "Other" },
+          { id: "agentkit", label: "AgentKit" },
           { id: "sdk", label: "SDK" },
         ]}
       />
