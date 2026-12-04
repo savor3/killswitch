@@ -1,0 +1,51 @@
+{
+  "name": "killswitch-eliza",
+  "version": "0.1.0",
+  "description": "Killswitch for ElizaOS: give an Eliza agent a wallet it can only spend inside the owner's on-chain limits.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@elizaos/core": ">=1.0.0"
+  },
+  "dependencies": {
+    "viem": "^2.38.0"
+  },
+  "devDependencies": {
+    "@elizaos/core": "^2.0.5",
+    "@elizaos/core-v1": "npm:@elizaos/core@^1.7.2",
+    "@elizaos/plugin-anthropic": "^2.0.5",
+    "@elizaos/plugin-bootstrap-v1": "npm:@elizaos/plugin-bootstrap@^1.7.2",
+    "@elizaos/plugin-sql": "^2.0.5",
+    "@elizaos/plugin-sql-v1": "npm:@elizaos/plugin-sql@^1.7.2"
+  },
+  "keywords": [
+    "elizaos",
+    "eliza",
+    "plugin",
+    "ai-agent",
+    "wallet",
+    "spending-limits",
+    "x402",
+    "killswitch"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/savor3/killswitch.git",
+    "directory": "packages/eliza"
+  }
+}

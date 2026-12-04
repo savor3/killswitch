@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { Hex } from "viem";
 import type { App, ConnectAppRequest, Created, GrantForm, Panel, Sheet } from "./App";
 import { Btn, Copy, Dialog, Drawer, HoldButton, Meter, Px, Seg, Sq, St, useLatest, useNow, type Tone } from "./kit";
-import { ago, chainOf, short, type Agent, type Op } from "./lib";
+import { HOME_URL, ago, chainOf, short, type Agent, type Op } from "./lib";
 import { Kv, OpRow, Steps, cantApprove } from "./pages";
 import {
   Icon, TEMPLATES, agentKind, agentState, decOf, explorerTx, humanSummary, num, opState, plural, ruleText, toNum, tpl,
@@ -271,7 +271,7 @@ function NewAgent({ app, open, onClose, onSubmit, forApp: forAppNow = null }: {
 // or build. VITE_KS_MCP_TGZ points at a local `npm run mcp:pack` tarball, to try the flow before it is published.
 const MCP_TGZ = (import.meta.env.VITE_KS_MCP_TGZ as string | undefined) || "";
 const NPX_ARGS = MCP_TGZ ? ["-y", "-p", MCP_TGZ, "killswitch-wallet-mcp"] : ["-y", "killswitch-wallet-mcp"];
-type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "other" | "claudeai" | "chatgpt" | "agentkit" | "sdk";
+type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "other" | "claudeai" | "chatgpt" | "agentkit" | "eliza" | "sdk";
 type ConnectGroup = "apps" | "web" | "frameworks" | "sdk";
 /** Where an agent can run, by kind: a row of kinds, then the app within the kind. "soon" entries show but can't be picked. */
 const CONNECT_GROUPS: { id: ConnectGroup; label: string; pick: string; apps: { id: ConnectTab | null; label: string }[] }[] = [
@@ -285,10 +285,18 @@ const CONNECT_GROUPS: { id: ConnectGroup; label: string; pick: string; apps: { i
   { id: "web", label: "Web chat", pick: "Chat app", apps: [{ id: "claudeai", label: "claude.ai" }, { id: "chatgpt", label: "ChatGPT" }] },
   {
     id: "frameworks", label: "Frameworks", pick: "Framework",
-    apps: [{ id: "agentkit", label: "Coinbase AgentKit" }, { id: null, label: "ElizaOS (soon)" }, { id: null, label: "Virtuals GAME (soon)" }],
+    apps: [{ id: "agentkit", label: "Coinbase AgentKit" }, { id: "eliza", label: "ElizaOS" }, { id: null, label: "Virtuals GAME (soon)" }],
   },
   { id: "sdk", label: "SDK", pick: "", apps: [{ id: "sdk", label: "Killswitch SDK" }] },
 ];
+/** The docs page for each choice (on the site beside the app), shown as a direct link under its steps. */
+const DOCS: Record<ConnectTab, string> = {
+  code: "connect-your-ai", desktop: "connect-your-ai", cursor: "connect-your-ai", vscode: "connect-your-ai", codex: "connect-your-ai",
+  other: "mcp", claudeai: "connect-your-ai", chatgpt: "connect-your-ai", agentkit: "agentkit", eliza: "eliza", sdk: "sdk",
+};
+const DOCS_TITLE: Record<string, string> = {
+  "connect-your-ai": "Connect your AI", mcp: "MCP server", agentkit: "Coinbase AgentKit", eliza: "ElizaOS", sdk: "Agent SDK",
+};
 const groupOf = (t: ConnectTab) => CONNECT_GROUPS.find((g) => g.apps.some((a) => a.id === t))!;
 
 function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: Created | null; onClose: () => void }) {
@@ -379,6 +387,23 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
         "# 4. Run it",
         "node --env-file=.env agent.mjs",
       ].join("\n"),
+    eliza: (k) =>
+      [
+        "# 1. Install, in your Eliza project",
+        "npm install killswitch-eliza",
+        "",
+        "# 2. Add the plugin and these secrets to your character file",
+        JSON.stringify(
+          {
+            plugins: ["killswitch-eliza"],
+            settings: { secrets: Object.fromEntries(envPairs.map(([n, v]) => [n, n === "KS_SESSION_KEY" ? k : v])) },
+          },
+          null,
+          2,
+        ),
+        "",
+        "# 3. Start your agent and ask it: \"check my wallet\"",
+      ].join("\n"),
     sdk: (k) => envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`).join("\n"),
   };
   const help: Record<ConnectTab, string> = {
@@ -393,13 +418,15 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
     chatgpt:
       "ChatGPT → Settings → Connectors (developer mode) → add this link. You approve it in this app, and ChatGPT gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid ChatGPT plan.",
     agentkit:
-      "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status and pays 1 USDC back to your own wallet. Already have an AgentKit agent? Add only the .env lines and killswitchActionProvider to it, and move the money it spends into this protected wallet. Full guide: /docs/agentkit",
+      "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status and pays 1 USDC back to your own wallet. Already have an AgentKit agent? Add only the .env lines and killswitchActionProvider to it, and move the money it spends into this protected wallet.",
+    eliza:
+      "ElizaOS (v1 and v2): install the plugin and add it, with these secrets, to your character. Your agent gets KILLSWITCH_WALLET_STATUS, KILLSWITCH_SEND, KILLSWITCH_SWAP and KILLSWITCH_PAY_X402, and knows its limits before it replies. Already paying from another wallet? Move that money into this protected wallet.",
     sdk: "Put these in your agent's environment and use createKillswitchAgent() from packages/sdk.",
   };
   const label: Record<ConnectTab, string> = {
     code: "Terminal", desktop: "claude_desktop_config.json", cursor: "mcp.json", vscode: ".vscode/mcp.json",
     codex: "Terminal", other: "MCP config", claudeai: "Connector link", chatgpt: "Connector link",
-    agentkit: "Environment + agent.ts", sdk: "Environment",
+    agentkit: "Environment + agent.ts", eliza: "Character file", sdk: "Environment",
   };
   const group = groupOf(tab);
   const byLink = group.id === "web";
@@ -437,6 +464,11 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
         <p className="fine">Local development: the plug-in runs from this repo inside WSL.</p>
       )}
       <p className="fine">{help[tab]}</p>
+      <p className="fine">
+        <a href={`${HOME_URL}docs/${DOCS[tab]}`} target="_blank" rel="noopener">
+          Full guide: {DOCS_TITLE[DOCS[tab]]} →
+        </a>
+      </p>
       <p className="fine">
         {byLink ? "It" : "Your AI"} gets four tools: <code>wallet_status</code>, <code>wallet_send</code>, <code>wallet_swap</code> and{" "}
         <code>wallet_pay_x402</code>, which pays x402 paid APIs per request. Every one stays inside the {byLink ? "limits you approve" : "limits you just set"}.
