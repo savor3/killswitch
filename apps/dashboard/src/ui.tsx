@@ -55,7 +55,8 @@ export function Icon({ name, size = 18, className = "" }: { name: string; size?:
 
 // ---------- money
 export type Prices = Record<string, number>; // USD per whole token
-export const decOf = (cfg: Config, sym: string) => (sym === "ETH" ? 18 : cfg.tokens[sym]?.decimals ?? 18);
+export const decOf = (cfg: Config, sym: string) =>
+  sym === "ETH" ? 18 : (cfg.tokens[sym] ?? Object.values(cfg.tokens).find((t) => t.symbol === sym))?.decimals ?? 18;
 export const toNum = (raw: string | bigint, decimals: number) => Number(formatUnits(BigInt(raw), decimals));
 export const usd = (n: number, digits = 2) =>
   "$" + n.toLocaleString("en-US", { minimumFractionDigits: n !== 0 && Math.abs(n) < 10 ? digits : 0, maximumFractionDigits: digits });

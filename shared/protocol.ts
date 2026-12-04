@@ -186,14 +186,97 @@ export function decodeAuthorizeTransfer(account: Address, c: Call) {
   }
 }
 
-/** The X-PAYMENT header an x402 seller expects: base64 JSON with the authorization and its "signature". */
-export function x402PaymentHeader(p: { network: string; authorization: X402Authorization; signature: Hex }): string {
-  const body = { x402Version: 1, scheme: "exact", network: p.network, payload: { signature: p.signature, authorization: p.authorization } };
-  return btoa(JSON.stringify(body)); // ASCII only: addresses, numbers and hex
+// x402 comes in two wire versions, and sites speak either (or both); the payment itself, an EIP-3009
+// TransferWithAuthorization, is the same in both:
+//   v1: the 402 body is JSON { x402Version: 1, accepts: [{ maxAmountRequired, resource, network: "base-sepolia", … }] };
+//       the buyer answers with an X-PAYMENT header, the seller with X-PAYMENT-RESPONSE.
+//   v2: the 402 carries a base64 PAYMENT-REQUIRED header { x402Version: 2, resource: { url, … }, accepts: [{ amount,
+//       network: "eip155:84532", … }] }; the buyer answers with PAYMENT-SIGNATURE, repeating the offer it took
+//       ("accepted") and the resource; the seller with PAYMENT-RESPONSE.
+// (As the reference implementation, @x402/core 2.x, does.)
+
+/** base64 of UTF-8 text (resource descriptions may hold any character; btoa takes Latin-1 only). */
+export const b64encode = (s: string) => btoa(Array.from(new TextEncoder().encode(s), (b) => String.fromCharCode(b)).join(""));
+export const b64decode = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)));
+
+/** One way a site will take payment, in either version's terms. */
+export type X402Offer = {
+  version: 1 | 2;
+  scheme: string;
+  network: string;
+  asset: Address;
+  amount: string;
+  payTo: Address;
+  maxTimeoutSeconds?: number;
+  /** the paid URL, as the site names it */
+  resource: string;
+  description?: string;
+  extra?: Record<string, unknown>;
+  /** the offer exactly as the site sent it (v2 sends it back as "accepted") */
+  raw: Record<string, unknown>;
+};
+export type X402Ask = { version: 1 | 2; offers: X402Offer[]; resource?: Record<string, unknown>; extensions?: Record<string, unknown>; error?: string };
+
+/** The network names a chain goes by in x402: v1's ("base-sepolia") and v2's CAIP-2 id ("eip155:84532"). */
+export const x402NetworkIds = (chainId: number) => [X402_NETWORKS[chainId], `eip155:${chainId}`].filter(Boolean) as string[];
+
+/** What a 402 response asks for, whichever version the site speaks; null if it isn't an x402 answer. */
+export async function readX402Ask(res: Response): Promise<X402Ask | null> {
+  const header = res.headers.get("payment-required");
+  if (header) {
+    const pr = JSON.parse(b64decode(header)) as { x402Version?: number; error?: string; resource?: { url?: string; description?: string }; accepts?: any[]; extensions?: Record<string, unknown> };
+    return {
+      version: 2,
+      resource: pr.resource as Record<string, unknown> | undefined,
+      extensions: pr.extensions,
+      error: pr.error,
+      offers: (pr.accepts ?? []).map((r) => ({
+        version: 2 as const, scheme: r.scheme, network: r.network, asset: r.asset, amount: String(r.amount), payTo: r.payTo,
+        maxTimeoutSeconds: r.maxTimeoutSeconds, resource: pr.resource?.url ?? "", description: pr.resource?.description, extra: r.extra, raw: r,
+      })),
+    };
+  }
+  const body = (await res.json().catch(() => null)) as { x402Version?: number; error?: string; accepts?: any[] } | null;
+  if (!body || !Array.isArray(body.accepts)) return null;
+  return {
+    version: 1,
+    error: body.error,
+    offers: body.accepts.map((r) => ({
+      version: 1 as const, scheme: r.scheme, network: r.network, asset: r.asset, amount: String(r.maxAmountRequired), payTo: r.payTo,
+      maxTimeoutSeconds: r.maxTimeoutSeconds, resource: r.resource ?? "", description: r.description, extra: r.extra, raw: r,
+    })),
+  };
 }
 
-export function parseX402Header(header: string): { x402Version: number; scheme: string; network: string; payload: { signature: Hex; authorization: X402Authorization } } {
-  return JSON.parse(atob(header));
+/** The header that pays for an offer, in the version the site asked in. */
+export function x402PaymentHeaders(ask: X402Ask, offer: X402Offer, payload: { authorization: X402Authorization; signature: Hex }): Record<string, string> {
+  if (offer.version === 2) {
+    const body = { x402Version: 2, payload, extensions: ask.extensions, resource: ask.resource, accepted: offer.raw };
+    return { "PAYMENT-SIGNATURE": b64encode(JSON.stringify(body)) };
+  }
+  return { "X-PAYMENT": b64encode(JSON.stringify({ x402Version: 1, scheme: offer.scheme, network: offer.network, payload })) };
+}
+
+/** The seller's settlement receipt, from either version's header. */
+export function readX402Receipt(res: Response): { success: boolean; transaction?: string; network?: string; payer?: string } | undefined {
+  const h = res.headers.get("payment-response") ?? res.headers.get("x-payment-response");
+  if (!h) return undefined;
+  try {
+    return JSON.parse(b64decode(h));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The v1 X-PAYMENT header (the test seller's own reading of it is parseX402Header). */
+export function x402PaymentHeader(p: { network: string; authorization: X402Authorization; signature: Hex }): string {
+  return b64encode(JSON.stringify({ x402Version: 1, scheme: "exact", network: p.network, payload: { signature: p.signature, authorization: p.authorization } }));
+}
+
+/** A payment header the seller received, v1 (X-PAYMENT) or v2 (PAYMENT-SIGNATURE): its version, network and payload. */
+export function parseX402Header(header: string): { x402Version: number; scheme: string; network: string; payload: { signature: Hex; authorization: X402Authorization }; accepted?: Record<string, unknown> } {
+  const p = JSON.parse(b64decode(header));
+  return p.x402Version === 2 ? { ...p, scheme: p.accepted?.scheme, network: p.accepted?.network } : p;
 }
 
 /** Well-known Anvil dev keys. Local chain only — never use on a real network. */

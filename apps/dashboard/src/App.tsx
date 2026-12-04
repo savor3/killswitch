@@ -464,7 +464,8 @@ export function App() {
   /** The owner moves funds out of the protected wallet, back to the owner's own address. */
   async function withdraw(sym: string, amount: string) {
     const raw = parseUnits(amount, decOf(cfg!, sym));
-    const t = sym === "ETH" ? null : cfg!.tokens[sym];
+    const t = sym === "ETH" ? null : cfg!.tokens[sym] ?? Object.values(cfg!.tokens).find((x) => x.symbol === sym) ?? null;
+    if (sym !== "ETH" && !t) throw new Error(`unknown token ${sym}`);
     const call = t
       ? { target: t.address, value: 0n, data: encodeFunctionData({ abi: MockERC20Abi, functionName: "transfer", args: [owner!.address, raw] }) }
       : { target: owner!.address, value: raw, data: "0x" as Hex };

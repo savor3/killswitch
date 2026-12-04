@@ -104,6 +104,15 @@ console.log(`   ${show(r)}`);
 got = (await bal(sellerAddr)) - before;
 record("Known site", "paid at once, no hold", `${r.op?.status}; seller got ${usd(got)}`, r.paid && r.op?.status === "confirmed" && got > 0n);
 
+// ───────────────────────────── 2b. the same site in x402 v2 (PAYMENT-REQUIRED / PAYMENT-SIGNATURE), Permit2 offer first
+console.log(`\n[2b] X402 V2: the v2 page; its first offer asks for Permit2, which the wallet must pass over`);
+before = await bal(sellerAddr);
+r = await agent.payX402(`${SELLER}/v2/report`, { maxAmount: "0.05", reason: "BTC report, v2 seller" });
+console.log(`   ${show(r)} · paid in v${r.x402Version} · receipt network ${r.settlement?.network}`);
+got = (await bal(sellerAddr)) - before;
+record("x402 v2", "paid in v2, EIP-3009 offer taken, v2 receipt", `v${r.x402Version}; seller got ${usd(got)}; receipt ${r.settlement?.network}`,
+  r.paid && r.x402Version === 2 && got > 0n && String(r.settlement?.network).startsWith("eip155:") && r.body.includes("BTC"));
+
 // ───────────────────────────── 3. the agent's own price limit
 console.log(`\n[3] PRICE LIMIT: the premium page costs 50 USDC, the agent allows 1`);
 before = await bal(account);

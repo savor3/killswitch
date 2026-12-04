@@ -17,11 +17,12 @@ import {
   authorizeTransferCall,
   opTypedData,
   toWire,
-  X402_NETWORKS,
-  x402PaymentHeader,
+  readX402Ask,
+  readX402Receipt,
+  x402NetworkIds,
+  x402PaymentHeaders,
   type Call,
   type TokenInfo,
-  type X402Requirement,
 } from "../../shared/protocol.js";
 
 export type AgentOptions = {
@@ -63,6 +64,8 @@ export type X402Result = {
   payTo?: Address;
   op?: OpResult;
   settlement?: { success: boolean; transaction?: string; network?: string; payer?: string };
+  /** which x402 version the site was paid in */
+  x402Version?: 1 | 2;
   note?: string;
 };
 
@@ -106,7 +109,7 @@ export function createKillswitchAgent(opts: AgentOptions) {
     const c = await config();
     const out: Record<string, string> = {};
     for (const [sym, raw] of Object.entries(a.balances as Record<string, string>)) {
-      const dec = sym === "ETH" ? 18 : c.tokens[sym]?.decimals ?? 18;
+      const dec = sym === "ETH" ? 18 : (c.tokens[sym] ?? Object.values(c.tokens).find((t) => t.symbol === sym))?.decimals ?? 18;
       out[sym] = (Number(raw) / 10 ** dec).toString();
     }
     return out;
@@ -176,19 +179,25 @@ export function createKillswitchAgent(opts: AgentOptions) {
     const first = await get(url, init);
     if (first.status !== 402) return { paid: false, status: first.status, body: await first.text(), note: "no payment was asked" };
 
-    const ask = (await first.json().catch(() => null)) as { accepts?: X402Requirement[]; error?: string } | null;
-    const network = X402_NETWORKS[c.chainId];
+    // v1 (JSON body) or v2 (PAYMENT-REQUIRED header): the same offers either way
+    const ask = await readX402Ask(first);
+    const networks = x402NetworkIds(c.chainId);
     const tokens = Object.values(c.tokens);
-    // only the "exact" scheme, on this wallet's network, in a token this wallet knows
-    const req = (ask?.accepts ?? []).find(
-      (r) => r.scheme === "exact" && (!network || r.network === network) && tokens.some((t) => t.address.toLowerCase() === r.asset?.toLowerCase()),
+    // the "exact" scheme, on this wallet's network, in a token this wallet knows, paid by EIP-3009 (the wallet can't
+    // sign Permit2, which a v2 offer may ask for instead)
+    const req = (ask?.offers ?? []).find(
+      (r) =>
+        r.scheme === "exact" &&
+        networks.includes(r.network) &&
+        tokens.some((t) => t.address.toLowerCase() === r.asset?.toLowerCase()) &&
+        (r.extra?.assetTransferMethod ?? "eip3009") === "eip3009",
     );
-    if (!req) {
-      const offered = (ask?.accepts ?? []).map((r) => `${r.scheme} on ${r.network}`).join(", ") || "nothing readable";
-      return { paid: false, status: 402, body: "", note: `this site asks for a payment this wallet can't make (it offers: ${offered}; this wallet pays on ${network ?? `chain ${c.chainId}`})` };
+    if (!ask || !req) {
+      const offered = (ask?.offers ?? []).map((r) => `${r.scheme} on ${r.network}${r.extra?.assetTransferMethod === "permit2" ? " (Permit2)" : ""}`).join(", ") || "nothing readable";
+      return { paid: false, status: 402, body: "", note: `this site asks for a payment this wallet can't make (it offers: ${offered}; this wallet pays on ${networks.join(" / ")})` };
     }
     const t = tokens.find((x) => x.address.toLowerCase() === req.asset.toLowerCase())!;
-    const value = BigInt(req.maxAmountRequired);
+    const value = BigInt(req.amount);
     const price = `${formatUnits(value, t.decimals)} ${t.symbol}`;
     if (o.maxAmount !== undefined && value > parseUnits(o.maxAmount, t.decimals)) {
       return { paid: false, status: 402, body: "", price, note: `the site asks ${price}, more than the ${o.maxAmount} ${t.symbol} you allowed for this request` };
@@ -213,10 +222,10 @@ export function createKillswitchAgent(opts: AgentOptions) {
     }
     if (op.status !== "confirmed") return { paid: false, status: 402, body: "", price, op, note: `Killswitch did not approve the payment (${op.status})` };
 
-    // the wallet's "signature" is its own approval, checked on-chain through ERC-1271; the bytes only name the agent
-    const header = x402PaymentHeader({ network: req.network, authorization, signature: opts.agentId });
-    const paidRes = await get(url, { ...init, headers: { ...(o.headers ?? {}), "X-PAYMENT": header } });
-    const receipt = paidRes.headers.get("x-payment-response");
+    // the wallet's "signature" is its own approval, checked on-chain through ERC-1271; the bytes only name the agent.
+    // Sent in the version the site asked in.
+    const payment = x402PaymentHeaders(ask, req, { authorization, signature: opts.agentId });
+    const paidRes = await get(url, { ...init, headers: { ...(o.headers ?? {}), ...payment } });
     return {
       paid: paidRes.ok,
       status: paidRes.status,
@@ -224,7 +233,8 @@ export function createKillswitchAgent(opts: AgentOptions) {
       price,
       payTo: req.payTo,
       op,
-      settlement: receipt ? JSON.parse(atob(receipt)) : undefined,
+      settlement: readX402Receipt(paidRes),
+      x402Version: req.version,
       note: paidRes.ok ? undefined : "the site refused the payment after Killswitch approved it; the approval expires unused",
     };
   }

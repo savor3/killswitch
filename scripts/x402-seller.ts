@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { createPublicClient, createWalletClient, http, parseUnits, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { MockERC20Abi } from "../shared/abi.js";
-import { ANVIL_KEYS, X402_NETWORKS, parseX402Header, type Deployment, type X402Requirement } from "../shared/protocol.js";
+import { ANVIL_KEYS, X402_NETWORKS, b64encode, parseX402Header, type Deployment, type X402Requirement } from "../shared/protocol.js";
 
 const dep: Deployment = JSON.parse(readFileSync(process.env.KS_DEPLOYMENT ?? "deployments/current.json", "utf8"));
 const rpc = process.env.KS_RPC ?? dep.rpc;
@@ -47,30 +47,50 @@ function requirement(resource: string, price: bigint, payTo: `0x${string}`): X40
   };
 }
 
-const page = (priceText: string, to: `0x${string}`) => async (c: any) => {
+// v2: the same offer in v2 terms (CAIP-2 network, amount), behind a Permit2 offer the buyer must pass over
+const networkV2 = `eip155:${dep.chainId}`;
+function requiredV2(resource: string, price: bigint, payTo: `0x${string}`) {
+  const offer = { scheme: "exact", network: networkV2, asset: usdc.address, amount: price.toString(), payTo, maxTimeoutSeconds: 600 };
+  return {
+    x402Version: 2,
+    error: "PAYMENT-SIGNATURE header is required",
+    resource: { url: resource, description: "BTC market report (test data)", mimeType: "application/json" },
+    accepts: [
+      { ...offer, extra: { name: tokenName, version: "2", assetTransferMethod: "permit2" } },
+      { ...offer, extra: { name: tokenName, version: "2" } },
+    ],
+  };
+}
+
+const page = (priceText: string, to: `0x${string}`, version: 1 | 2 = 1) => async (c: any) => {
   const price = parseUnits(priceText, usdc.decimals);
   const payTo = to;
   const req = requirement(c.req.url, price, payTo);
-  const header = c.req.header("x-payment");
-  if (!header) return c.json({ x402Version: 1, error: "X-PAYMENT header is required", accepts: [req] }, 402);
+  const ask402 = (error: string) =>
+    version === 2
+      ? c.json({}, 402, { "PAYMENT-REQUIRED": b64encode(JSON.stringify({ ...requiredV2(c.req.url, price, payTo), error })) })
+      : c.json({ x402Version: 1, error, accepts: [req] }, 402);
+  const header = c.req.header(version === 2 ? "payment-signature" : "x-payment");
+  if (!header) return ask402(`${version === 2 ? "PAYMENT-SIGNATURE" : "X-PAYMENT"} header is required`);
 
   // verify: the payment is the one asked for
   let p;
   try {
     p = parseX402Header(header);
   } catch {
-    return c.json({ x402Version: 1, error: "unreadable X-PAYMENT", accepts: [req] }, 402);
+    return ask402("unreadable payment header");
   }
   const a = p.payload.authorization;
   const now = Math.floor(Date.now() / 1000);
   const wrong =
     p.scheme !== "exact" ? "scheme" :
-    p.network !== network ? "network" :
+    p.x402Version !== version ? "version" :
+    p.network !== (version === 2 ? networkV2 : network) ? "network" :
     a.to.toLowerCase() !== payTo.toLowerCase() ? "payTo" :
     BigInt(a.value) < price ? "amount" :
     BigInt(a.validBefore) < BigInt(now + 6) ? "expired" :
     null;
-  if (wrong) return c.json({ x402Version: 1, error: `payment does not match (${wrong})`, accepts: [req] }, 402);
+  if (wrong) return ask402(`payment does not match (${wrong})`);
 
   // verify the signature first, the way x402 facilitators do (viem verifyTypedData: ERC-1271 for a contract wallet)
   const sigOk = await pub
@@ -88,7 +108,7 @@ const page = (priceText: string, to: `0x${string}`) => async (c: any) => {
       signature: p.payload.signature,
     })
     .catch(() => false);
-  if (!sigOk) return c.json({ x402Version: 1, error: "invalid payment signature", accepts: [req] }, 402);
+  if (!sigOk) return ask402("invalid payment signature");
 
   // settle: collect the USDC with the buyer's authorization (a Killswitch wallet answers through ERC-1271)
   const args = [a.from, a.to, BigInt(a.value), BigInt(a.validAfter), BigInt(a.validBefore), a.nonce, p.payload.signature] as const;
@@ -97,16 +117,18 @@ const page = (priceText: string, to: `0x${string}`) => async (c: any) => {
     const hash = await wallet.writeContract(request);
     const receipt = await pub.waitForTransactionReceipt({ hash });
     if (receipt.status !== "success") throw new Error("settlement reverted");
-    c.header("X-PAYMENT-RESPONSE", btoa(JSON.stringify({ success: true, transaction: hash, network, payer: a.from })));
+    const receiptHeader = b64encode(JSON.stringify({ success: true, transaction: hash, network: version === 2 ? networkV2 : network, payer: a.from }));
+    c.header(version === 2 ? "PAYMENT-RESPONSE" : "X-PAYMENT-RESPONSE", receiptHeader);
     return c.json({ report: "BTC: range-bound between 61k and 66k; funding neutral; this is test data.", paidWith: hash });
   } catch (e) {
     const why = (e as Error).message.split("\n")[0];
     console.log(`[x402-seller] payment refused: ${why}`);
-    return c.json({ x402Version: 1, error: `payment refused on-chain: ${why}`, accepts: [req] }, 402);
+    return ask402(`payment refused on-chain: ${why}`);
   }
 };
 
 app.get("/report", page(PRICE, payTo));
+app.get("/v2/report", page(PRICE, payTo, 2)); // the same report, sold in x402 v2
 app.get("/premium", page("50", payTo));
 app.get("/moved", page(PRICE, MOVED_TO));
 
