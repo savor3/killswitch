@@ -271,7 +271,25 @@ function NewAgent({ app, open, onClose, onSubmit, forApp: forAppNow = null }: {
 // or build. VITE_KS_MCP_TGZ points at a local `npm run mcp:pack` tarball, to try the flow before it is published.
 const MCP_TGZ = (import.meta.env.VITE_KS_MCP_TGZ as string | undefined) || "";
 const NPX_ARGS = MCP_TGZ ? ["-y", "-p", MCP_TGZ, "killswitch-wallet-mcp"] : ["-y", "killswitch-wallet-mcp"];
-type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "agentkit" | "other" | "sdk";
+type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "other" | "claudeai" | "chatgpt" | "agentkit" | "sdk";
+type ConnectGroup = "apps" | "web" | "frameworks" | "sdk";
+/** Where an agent can run, by kind: a row of kinds, then the app within the kind. "soon" entries show but can't be picked. */
+const CONNECT_GROUPS: { id: ConnectGroup; label: string; pick: string; apps: { id: ConnectTab | null; label: string }[] }[] = [
+  {
+    id: "apps", label: "Desktop apps", pick: "App",
+    apps: [
+      { id: "code", label: "Claude Code" }, { id: "desktop", label: "Claude Desktop" }, { id: "cursor", label: "Cursor" },
+      { id: "vscode", label: "VS Code" }, { id: "codex", label: "Codex" }, { id: "other", label: "Other MCP app" },
+    ],
+  },
+  { id: "web", label: "Web chat", pick: "Chat app", apps: [{ id: "claudeai", label: "claude.ai" }, { id: "chatgpt", label: "ChatGPT" }] },
+  {
+    id: "frameworks", label: "Frameworks", pick: "Framework",
+    apps: [{ id: "agentkit", label: "Coinbase AgentKit" }, { id: null, label: "ElizaOS (soon)" }, { id: null, label: "Virtuals GAME (soon)" }],
+  },
+  { id: "sdk", label: "SDK", pick: "", apps: [{ id: "sdk", label: "Killswitch SDK" }] },
+];
+const groupOf = (t: ConnectTab) => CONNECT_GROUPS.find((g) => g.apps.some((a) => a.id === t))!;
 
 function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: Created | null; onClose: () => void }) {
   const c = useLatest(cNow);
@@ -329,18 +347,37 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
     vscode: (k) => JSON.stringify({ servers: { [name]: { type: "stdio", ...plain, env: envObj(k) } } }, null, 2),
     codex: (k) => `codex mcp add ${name} ${envPairs.map(([n, v]) => `--env ${n}=${n === "KS_SESSION_KEY" ? k : v}`).join(" ")} -- npx ${npx}`,
     other: (k) => JSON.stringify({ mcpServers: { [name]: { ...plain, env: envObj(k) } } }, null, 2),
+    // claude.ai and ChatGPT connect by link and make their own agent when you approve them: no key here
+    claudeai: () => `${relay}/mcp`,
+    chatgpt: () => `${relay}/mcp`,
     agentkit: (k) =>
       [
-        "# npm install killswitch-agentkit @coinbase/agentkit zod@3",
+        "# 1. Install, in your project folder",
+        "#    already using AgentKit:  npm install killswitch-agentkit",
+        "#    new project:             npm init -y && npm pkg set type=module",
+        "npm install killswitch-agentkit @coinbase/agentkit zod@3",
+        "",
+        "# 2. Save these 4 lines as .env",
         ...envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`),
         "",
+        "# 3. Save this as agent.mjs",
         'import { AgentKit } from "@coinbase/agentkit";',
         'import { killswitchActionProvider, killswitchConfigFromEnv, killswitchWalletProvider } from "killswitch-agentkit";',
+        "",
         "const killswitch = killswitchConfigFromEnv();",
         "const agentkit = await AgentKit.from({",
         "  walletProvider: await killswitchWalletProvider(killswitch),",
         "  actionProviders: [killswitchActionProvider(killswitch)],",
         "});",
+        "const actions = agentkit.getActions(); // give these to your AI model as tools",
+        "",
+        "// try it: the wallet's status, then a 1 USDC payment",
+        'const run = (name, args) => actions.find((a) => a.name === name).invoke(args);',
+        'console.log(await run("wallet_status", {}));',
+        `console.log(await run("wallet_send", { token: "USDC", to: "${app.owner.address}", amount: "1", reason: "test payment to the owner" }));`,
+        "",
+        "# 4. Run it",
+        "node --env-file=.env agent.mjs",
       ].join("\n"),
     sdk: (k) => envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`).join("\n"),
   };
@@ -351,13 +388,21 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
     vscode: "Click Install in VS Code and confirm (GitHub Copilot agent mode). Or paste the JSON into .vscode/mcp.json.",
     codex: "One line: paste it in your terminal, then start codex and ask: “check my wallet”.",
     other: "For any other app that supports MCP: add this server to its MCP settings.",
-    agentkit: "Coinbase AgentKit: put the values in your agent's environment and add the Killswitch action provider. Your agent gets wallet_status, wallet_send, wallet_swap and wallet_pay_x402.",
+    claudeai:
+      "claude.ai → Settings → Connectors → Add custom connector, paste this link and keep “Sign in now” and “Register automatically”. You approve it in this app, and claude.ai gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid Claude plan.",
+    chatgpt:
+      "ChatGPT → Settings → Connectors (developer mode) → add this link. You approve it in this app, and ChatGPT gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid ChatGPT plan.",
+    agentkit:
+      "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status and pays 1 USDC back to your own wallet. Already have an AgentKit agent? Add only the .env lines and killswitchActionProvider to it, and move the money it spends into this protected wallet. Full guide: /docs/agentkit",
     sdk: "Put these in your agent's environment and use createKillswitchAgent() from packages/sdk.",
   };
   const label: Record<ConnectTab, string> = {
     code: "Terminal", desktop: "claude_desktop_config.json", cursor: "mcp.json", vscode: ".vscode/mcp.json",
-    codex: "Terminal", agentkit: "Environment + agent.ts", other: "MCP config", sdk: "Environment",
+    codex: "Terminal", other: "MCP config", claudeai: "Connector link", chatgpt: "Connector link",
+    agentkit: "Environment + agent.ts", sdk: "Environment",
   };
+  const group = groupOf(tab);
+  const byLink = group.id === "web";
   const link = tab === "cursor" ? { href: cursorLink(c.key), text: "Add to Cursor" } : tab === "vscode" ? { href: vscodeLink(c.key), text: "Install in VS Code" } : null;
   const copy = () => {
     navigator.clipboard.writeText(snippets[tab](c.key));
@@ -372,26 +417,29 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
       <Seg
         full
         label="Where your AI runs"
-        value={tab}
-        onChange={setTab}
-        options={[
-          { id: "code", label: "Claude Code" },
-          { id: "desktop", label: "Claude Desktop" },
-          { id: "cursor", label: "Cursor" },
-          { id: "vscode", label: "VS Code" },
-          { id: "codex", label: "Codex" },
-          { id: "other", label: "Other" },
-          { id: "agentkit", label: "AgentKit" },
-          { id: "sdk", label: "SDK" },
-        ]}
+        value={group.id}
+        onChange={(g) => setTab(CONNECT_GROUPS.find((x) => x.id === g)!.apps[0].id!)}
+        options={CONNECT_GROUPS.map((g) => ({ id: g.id, label: g.label }))}
       />
-      {viaWsl && tab !== "sdk" && (
+      {group.apps.length > 1 && (
+        <label className="field">
+          <span className="lbl">{group.pick}</span>
+          <select className="select" value={tab} onChange={(e) => setTab(e.target.value as ConnectTab)} aria-label={group.pick}>
+            {group.apps.map((a) => (
+              <option key={a.label} value={a.id ?? ""} disabled={!a.id}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {viaWsl && group.id === "apps" && (
         <p className="fine">Local development: the plug-in runs from this repo inside WSL.</p>
       )}
       <p className="fine">{help[tab]}</p>
       <p className="fine">
-        Your AI gets four tools: <code>wallet_status</code>, <code>wallet_send</code>, <code>wallet_swap</code> and{" "}
-        <code>wallet_pay_x402</code>, which pays x402 paid APIs per request. Every one stays inside the limits you just set.
+        {byLink ? "It" : "Your AI"} gets four tools: <code>wallet_status</code>, <code>wallet_send</code>, <code>wallet_swap</code> and{" "}
+        <code>wallet_pay_x402</code>, which pays x402 paid APIs per request. Every one stays inside the {byLink ? "limits you approve" : "limits you just set"}.
       </p>
       {link && (
         <p>
@@ -407,9 +455,11 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
         <div className="code-h">
           <span className="lbl">{label[tab]}</span>
           <span className="acts">
-            <Btn kind="ghost" size="sm" onClick={() => setReveal(!reveal)}>
-              <Icon name="eye" size={14} /> {reveal ? "Hide key" : "Show key"}
-            </Btn>
+            {!byLink && (
+              <Btn kind="ghost" size="sm" onClick={() => setReveal(!reveal)}>
+                <Icon name="eye" size={14} /> {reveal ? "Hide key" : "Show key"}
+              </Btn>
+            )}
             <Btn kind="ghost" size="sm" onClick={copy}>
               <Icon name={copied === tab ? "check" : "copy"} size={14} /> {copied === tab ? "Copied" : "Copy"}
             </Btn>
