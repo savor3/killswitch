@@ -25,6 +25,19 @@ The wallet contract enforces the limits, a guardian checks every operation, and 
 4. The **contract** enforces the limits no matter what: an agent that bypasses the relay still cannot spend over its cap.
 5. The owner can **pause, revoke, or kill all agents** at any time from the web app.
 
+## Agent types
+
+Each agent is added from a template. The template decides what the agent **can** call; the contract refuses anything else, even if the agent tries. The owner picks the daily cap when adding the agent (the choices are listed below, the default in bold).
+
+| Type | What it's for | Can | Can't | Daily cap | Guardian co-signs above |
+|---|---|---|---|---|---|
+| **Payments** | Pay invoices, vendors and people | Send test USDC (new recipients are checked by the guardian) | Trade or swap; touch WETH or ETH | 25 / **50** / 100 / 500 USDC | 20 USDC |
+| **Pay-per-use** | Tiny payments for APIs, data and tools, including **x402** paid sites | Pay x402 sites per request; send small payments in test USDC and Circle USDC | Trade or swap; spend more than its budget | 1 / **5** / 10 USDC (and the same in Circle USDC) | 2 USDC |
+| **Trading** | Trade between USDC and WETH | Swap USDC ↔ WETH on the approved exchange | Send funds to any address; use any other exchange or app | 50 / **100** / 500 / 1000 USDC, plus 0.05 WETH | 50 USDC |
+| **Auto-buy** | Buy ETH regularly (dollar-cost averaging) | Buy WETH with USDC on the approved exchange | Sell WETH; send funds to any address | 10 / **20** / 50 / 100 USDC | 20 USDC |
+
+Only **Pay-per-use** can pay real x402 sites, because they ask for Circle USDC. Swaps approve exactly the amount swapped, so an agent never leaves an open approval behind. Caps reset every 24 hours.
+
 ## Connect an AI agent
 
 Create an agent in the web app; its connect screen shows the exact steps for each app, with your values filled in.
