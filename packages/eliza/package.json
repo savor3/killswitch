@@ -1,6 +1,6 @@
 {
   "name": "killswitch-eliza",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Killswitch for ElizaOS: give an Eliza agent a wallet it can only spend inside the owner's on-chain limits.",
   "type": "module",
   "main": "dist/index.js",
