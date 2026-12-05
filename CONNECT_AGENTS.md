@@ -38,7 +38,7 @@ Every connection except claude.ai and ChatGPT uses the same four values from the
 | `KS_RELAY` | `https://usekillswitch.xyz` |
 | `KS_ACCOUNT` | Your protected wallet's address |
 | `KS_AGENT_ID` | This agent's id |
-| `KS_SESSION_KEY` | This agent's private key. **Shown once. Keep it private:** anyone with it can act as this agent, within its limits. |
+| `KS_SESSION_KEY` | This agent's private key. **Shown once. Keep it private:** anyone with it can act as this agent, within its limits. Closed the screen without copying it? Add a new agent. |
 
 Each agent should have its own key. To stop one, pause or remove it in the web app; the key is then useless.
 
@@ -165,7 +165,7 @@ npm install killswitch-agentkit @coinbase/agentkit zod@3
 
 (Already using AgentKit: `npm install killswitch-agentkit`.)
 
-2. Save the four values as `.env`:
+2. Save the four values as `.env`. Get them from the connect screen: **Frameworks → Coinbase AgentKit → Copy**.
 
 ```sh
 KS_RELAY=https://usekillswitch.xyz
@@ -223,7 +223,7 @@ elizaos create my-eliza-agent
 cd my-eliza-agent
 ```
 
-   It asks for an AI model (for example Anthropic) and its API key, and puts them in the project's `.env`.
+   It asks for an AI model (for example Anthropic) and its API key, and puts them in the project's `.env`. The key comes from the AI provider, not Killswitch (for Claude: https://console.anthropic.com).
 4. Check the agent works **before** adding Killswitch: run `elizaos start`, open http://localhost:3000 and say hello. Stop it with Ctrl+C.
 
 Then add Killswitch:
@@ -236,7 +236,7 @@ bun add killswitch-eliza
 
 (or `npm install killswitch-eliza`)
 
-2. Add the four values to the project's `.env`, each line starting at the beginning, no quotes:
+2. Add the four values to the project's `.env`, each line starting at the beginning, no quotes. Get them from the connect screen: **Frameworks → ElizaOS → Copy**.
 
 ```sh
 KS_RELAY=https://usekillswitch.xyz
