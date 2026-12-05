@@ -146,6 +146,13 @@ Custom connectors may need a paid Claude or ChatGPT plan. To disconnect: web app
 
 Full guide: https://usekillswitch.xyz/docs/agentkit
 
+**Set up first (once):** AgentKit is the easy one: it only needs **Node.js 20.6 or newer** from [nodejs.org](https://nodejs.org). Check with `node --version`. Then make a folder for the agent and open a terminal in it:
+
+```sh
+mkdir my-agent
+cd my-agent
+```
+
 1. Install, in your project folder:
 
 ```sh
@@ -199,6 +206,27 @@ AgentKit gives an AI model its tools; the model itself (Claude, GPT, …) comes 
 ### ElizaOS (`killswitch-eliza`, v1 and v2)
 
 Full guide: https://usekillswitch.xyz/docs/eliza
+
+**Set up first (once):** ElizaOS needs more than AgentKit: its own tools and a working Eliza project, before Killswitch is added.
+
+1. Install **Node.js 23.3 or newer** from [nodejs.org](https://nodejs.org) and **Bun** from [bun.sh](https://bun.sh) (on Windows, use Bun's official installer, not npm). Check with `node --version` and `bun --version`.
+2. Install the ElizaOS command line tool:
+
+```sh
+bun i -g @elizaos/cli
+```
+
+3. Create a project and go into it:
+
+```sh
+elizaos create my-eliza-agent
+cd my-eliza-agent
+```
+
+   It asks for an AI model (for example Anthropic) and its API key, and puts them in the project's `.env`.
+4. Check the agent works **before** adding Killswitch: run `elizaos start`, open http://localhost:3000 and say hello. Stop it with Ctrl+C.
+
+Then add Killswitch:
 
 1. Install, in your Eliza project folder:
 
