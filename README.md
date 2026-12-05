@@ -40,7 +40,7 @@ Only **Pay-per-use** can pay real x402 sites, because they ask for Circle USDC. 
 
 ## Connect an AI agent
 
-Create an agent in the web app; its connect screen shows the exact steps for each app, with your values filled in.
+Create an agent in the web app; its connect screen shows the exact steps for each app, with your values filled in. Step-by-step for every app: [CONNECT_AGENTS.md](CONNECT_AGENTS.md).
 
 | AI app | How it connects |
 |---|---|
