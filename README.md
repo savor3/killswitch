@@ -52,6 +52,16 @@ Create an agent in the web app; its connect screen shows the exact steps for eac
 
 Every agent gets the same actions: **wallet status**, **send**, **swap**, and **pay an x402 site**.
 
+### Packages on npm
+
+| Package | For | Install |
+|---|---|---|
+| [`killswitch-wallet-mcp`](https://www.npmjs.com/package/killswitch-wallet-mcp) | Claude Code, Claude Desktop, Cursor, VS Code, Codex (MCP server, run with npx) | `npx -y killswitch-wallet-mcp` |
+| [`killswitch-agentkit`](https://www.npmjs.com/package/killswitch-agentkit) | Coinbase AgentKit | `npm install killswitch-agentkit @coinbase/agentkit zod@3` |
+| [`killswitch-eliza`](https://www.npmjs.com/package/killswitch-eliza) | ElizaOS v1 and v2 | `bun add killswitch-eliza` (or `npm install killswitch-eliza`) |
+
+Their source is in `packages/mcp`, `packages/agentkit` and `packages/eliza`. Each needs the agent's four values (`KS_RELAY`, `KS_ACCOUNT`, `KS_AGENT_ID`, `KS_SESSION_KEY`), shown on the agent's connect screen.
+
 ### x402 (pay-per-request websites)
 
 An agent can pay websites that charge per request with HTTP 402 ([x402](https://x402.org), v1 and v2). The wallet approves one exact EIP-3009 transfer through Killswitch, so the payment counts against the agent's cap, goes through the guardian, and is checked on-chain (ERC-1271). The guardian remembers where each site is paid and stops the agent if a known site suddenly asks to be paid at a different wallet.
