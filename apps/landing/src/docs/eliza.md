@@ -20,32 +20,39 @@ The plugin also adds a provider, `KILLSWITCH_WALLET`, that puts the wallet's sta
 
 ## Set up
 
-1. In the web app, add an agent (for example **Payments** or **Pay-per-use**) and copy its settings. Its connect screen shows them under **Frameworks → ElizaOS**, with your values filled in.
-2. Install the plugin in your Eliza project:
+In the web app, add an agent (for example **Payments** or **Pay-per-use**). Its connect screen shows these same steps under **Frameworks → ElizaOS**, with your values filled in: copy them from there.
+
+**1. Install the plugin**, in your Eliza project folder (ElizaOS projects use Bun; npm works too):
 
 ```sh
-npm install killswitch-eliza
+bun add killswitch-eliza
 ```
 
-3. Add it to your character, with the agent's settings as secrets:
+**2. Add the agent's four values to your project's `.env`**, next to your model's key:
 
-```json
-{
-  "name": "My agent",
-  "plugins": ["killswitch-eliza"],
-  "settings": {
-    "secrets": {
-      "KS_ACCOUNT": "0x…",
-      "KS_AGENT_ID": "0x…",
-      "KS_SESSION_KEY": "0x…"
-    }
-  }
-}
+```sh
+KS_RELAY=https://usekillswitch.xyz
+KS_ACCOUNT=0x…        # the protected wallet
+KS_AGENT_ID=0x…       # the agent
+KS_SESSION_KEY=0x…    # the agent's key: shown once, keep it private
 ```
 
-`KS_RELAY` defaults to `https://usekillswitch.xyz`. The four values can also come from the environment (`.env`). In code, `import { killswitchPlugin } from "killswitch-eliza"` and add it to the agent's plugins.
+**3. Turn the plugin on.** A project made with `elizaos create` keeps its character in `src/character.ts`: add one line to its `plugins` list, after the plugins already there:
 
-4. Start your agent and ask it, in its chat: "check my wallet", then "send 1 USDC to 0x…".
+```ts
+plugins: [
+  // … your plugins …
+  'killswitch-eliza',
+],
+```
+
+A JSON character instead takes `"killswitch-eliza"` in its `"plugins"`, and can hold the four values in `settings.secrets` in place of `.env`. In code, `import { killswitchPlugin } from "killswitch-eliza"` and add it to the agent's plugins.
+
+**4. Start the agent**, in the project folder, and ask it in its chat "check my wallet", then "send 1 USDC to 0x…":
+
+```sh
+elizaos start
+```
 
 ## Moving an agent that already has a wallet
 
@@ -55,7 +62,8 @@ If the agent already pays from a wallet it holds the key to (for example through
 
 | What you see | What it means |
 |---|---|
-| `killswitch: not set up yet` in the logs | `KS_ACCOUNT`, `KS_AGENT_ID` or `KS_SESSION_KEY` is missing from the character's secrets and the environment |
+| The agent doesn't reply at all | Check that the agent works without Killswitch first: its model plugin and key (the Killswitch plugin needs a working model to answer through) |
+| `killswitch: not set up yet` in the logs | `KS_ACCOUNT`, `KS_AGENT_ID` or `KS_SESSION_KEY` is missing from `.env` and the character's secrets; or `.env` isn't read because `elizaos start` ran outside the project folder |
 | The agent never uses the wallet actions | The plugin isn't in the character's `plugins`, or the settings are missing (the actions only offer themselves once they are set) |
 | "agent has no permission on this account" | The agent id or wallet doesn't match, or the agent was removed |
 | `status: held` | The guardian wants your approval: approve or deny it in the web app |

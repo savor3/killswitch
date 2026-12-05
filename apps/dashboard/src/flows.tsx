@@ -362,7 +362,8 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
       [
         "# 1. Install, in your project folder",
         "#    already using AgentKit:  npm install killswitch-agentkit",
-        "#    new project:             npm init -y && npm pkg set type=module",
+        "#    new project, first:      npm init -y",
+        "#                             npm pkg set type=module",
         "npm install killswitch-agentkit @coinbase/agentkit zod@3",
         "",
         "# 2. Save these 4 lines as .env",
@@ -389,20 +390,17 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
       ].join("\n"),
     eliza: (k) =>
       [
-        "# 1. Install, in your Eliza project",
-        "npm install killswitch-eliza",
+        "# 1. Install, in your Eliza project folder",
+        "bun add killswitch-eliza            # or: npm install killswitch-eliza",
         "",
-        "# 2. Add the plugin and these secrets to your character file",
-        JSON.stringify(
-          {
-            plugins: ["killswitch-eliza"],
-            settings: { secrets: Object.fromEntries(envPairs.map(([n, v]) => [n, n === "KS_SESSION_KEY" ? k : v])) },
-          },
-          null,
-          2,
-        ),
+        "# 2. Add these 4 lines to your project's .env",
+        ...envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`),
         "",
-        "# 3. Start your agent and ask it: \"check my wallet\"",
+        "# 3. Turn the plugin on: in src/character.ts, inside plugins: [ … ], add",
+        "'killswitch-eliza',",
+        "",
+        "# 4. Start, in the project folder, and ask it: \"check my wallet\"",
+        "elizaos start",
       ].join("\n"),
     sdk: (k) => envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`).join("\n"),
   };
@@ -420,13 +418,13 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
     agentkit:
       "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status and pays 1 USDC back to your own wallet. Already have an AgentKit agent? Add only the .env lines and killswitchActionProvider to it, and move the money it spends into this protected wallet.",
     eliza:
-      "ElizaOS (v1 and v2): install the plugin and add it, with these secrets, to your character. Your agent gets KILLSWITCH_WALLET_STATUS, KILLSWITCH_SEND, KILLSWITCH_SWAP and KILLSWITCH_PAY_X402, and knows its limits before it replies. Already paying from another wallet? Move that money into this protected wallet.",
+      "ElizaOS (v1 and v2): install the plugin, put these values in your project's .env and add the plugin to your character (a JSON character: \"killswitch-eliza\" in its plugins, the values in settings.secrets). Your agent gets KILLSWITCH_WALLET_STATUS, KILLSWITCH_SEND, KILLSWITCH_SWAP and KILLSWITCH_PAY_X402, and knows its limits before it replies. Already paying from another wallet? Move that money into this protected wallet.",
     sdk: "Put these in your agent's environment and use createKillswitchAgent() from packages/sdk.",
   };
   const label: Record<ConnectTab, string> = {
     code: "Terminal", desktop: "claude_desktop_config.json", cursor: "mcp.json", vscode: ".vscode/mcp.json",
     codex: "Terminal", other: "MCP config", claudeai: "Connector link", chatgpt: "Connector link",
-    agentkit: "Environment + agent.ts", eliza: "Character file", sdk: "Environment",
+    agentkit: "Environment + agent.ts", eliza: "Terminal + .env + character", sdk: "Environment",
   };
   const group = groupOf(tab);
   const byLink = group.id === "web";
