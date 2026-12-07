@@ -26,7 +26,7 @@ After you sign, the **connect screen** opens. Pick your AI app from its dropdown
 |---|---|
 | 1. Desktop apps | Claude Code, Claude Desktop, Cursor, VS Code, Codex, Other MCP app |
 | 2. Web chat | claude.ai, ChatGPT |
-| 3. Frameworks | Coinbase AgentKit, ElizaOS (Virtuals GAME: coming soon) |
+| 3. Frameworks | Coinbase AgentKit, ElizaOS, Virtuals GAME |
 | 4. SDK | Killswitch SDK, for your own code |
 
 ### The four values
@@ -265,6 +265,63 @@ elizaos start
 **Actions:** `KILLSWITCH_WALLET_STATUS`, `KILLSWITCH_SEND`, `KILLSWITCH_SWAP`, `KILLSWITCH_PAY_X402`. A wallet provider tells the agent its limits before it replies, so it refuses requests over its cap by itself.
 
 If the agent doesn't reply at all, first check it works without Killswitch: its model plugin and API key.
+
+### Virtuals GAME (`killswitch-game`)
+
+Full guide: https://usekillswitch.xyz/docs/game
+
+**Set up first (once):** like AgentKit, GAME is easy: **Node.js 20.6 or newer**, and a **GAME API key** from https://console.game.virtuals.io (sign in, create a project, copy its API key). The free tier (10 requests every 5 minutes) is enough to start. Then make a folder and open a terminal in it:
+
+```sh
+mkdir my-game-agent
+cd my-game-agent
+npm init -y
+npm pkg set type=module
+```
+
+1. Install:
+
+```sh
+npm install killswitch-game @virtuals-protocol/game
+```
+
+(Already using GAME: `npm install killswitch-game`.)
+
+2. Save as `.env` your GAME key and the four values. Get them from the connect screen: **Frameworks → Virtuals GAME → Copy**.
+
+```sh
+GAME_API_KEY=your-game-api-key
+KS_RELAY=https://usekillswitch.xyz
+KS_ACCOUNT=0x…
+KS_AGENT_ID=0x…
+KS_SESSION_KEY=0x…
+```
+
+3. Save as `agent.mjs`:
+
+```js
+import { GameAgent } from "@virtuals-protocol/game";
+import { killswitchConfigFromEnv, killswitchWorker } from "killswitch-game";
+
+const agent = new GameAgent(process.env.GAME_API_KEY, {
+  name: "Wallet agent",
+  goal: "Check the Killswitch wallet, then report its balances and spending limits.",
+  description: "Handles money only through its Killswitch wallet and never retries a refused payment.",
+  workers: [killswitchWorker(killswitchConfigFromEnv())],
+});
+await agent.init();
+for (let i = 0; i < 3; i++) await agent.step({ verbose: true });
+```
+
+4. Run it:
+
+```sh
+node --env-file=.env agent.mjs
+```
+
+**Functions:** `wallet_status`, `wallet_send`, `wallet_swap`, `wallet_pay_x402`, in one worker. A GAME agent works towards its goal **on its own**, deciding each step what to do; it sees its limits on every step, and a refused payment is reported as failed with the instruction not to retry it.
+
+**Existing GAME agent:** add `killswitchWorker(killswitchConfigFromEnv())` to its `workers` and the four `KS_` lines to its environment, and move the money it spends into the protected wallet.
 
 ---
 

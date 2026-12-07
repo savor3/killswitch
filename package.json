@@ -23,7 +23,9 @@
     "agentkit:package": "node scripts/build-agentkit-package.mjs",
     "agentkit:pack": "node scripts/build-agentkit-package.mjs && cd packages/agentkit && npm pack",
     "eliza:package": "node scripts/build-eliza-package.mjs",
-    "eliza:pack": "node scripts/build-eliza-package.mjs && cd packages/eliza && npm pack"
+    "eliza:pack": "node scripts/build-eliza-package.mjs && cd packages/eliza && npm pack",
+    "game:package": "node scripts/build-game-package.mjs",
+    "game:pack": "node scripts/build-game-package.mjs && cd packages/game && npm pack"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

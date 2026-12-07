@@ -177,7 +177,11 @@ export function createKillswitchAgent(opts: AgentOptions) {
     const init: RequestInit = { method: o.method ?? "GET", headers: o.headers, body: o.body };
     const get = o.fetch ?? fetch;
     const first = await get(url, init);
-    if (first.status !== 402) return { paid: false, status: first.status, body: await first.text(), note: "no payment was asked" };
+    if (first.status !== 402) {
+      // free (2xx/3xx), or an error that isn't a price (404, 429, 5xx): say which, so nobody mistakes an error for free
+      const note = first.ok ? "no payment was asked" : `the site answered HTTP ${first.status} without asking for payment; nothing was paid`;
+      return { paid: false, status: first.status, body: await first.text(), note };
+    }
 
     // v1 (JSON body) or v2 (PAYMENT-REQUIRED header): the same offers either way
     const ask = await readX402Ask(first);

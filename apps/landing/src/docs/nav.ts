@@ -4,6 +4,6 @@
 export const DOCS_NAV: { group: string; pages: string[] }[] = [
   { group: "Get started", pages: ["", "quick-start", "connect-your-ai", "app"] },
   { group: "How it works", pages: ["protected-wallet", "grants", "lifecycle", "guardian", "stopping-agents", "security"] },
-  { group: "Build", pages: ["sdk", "mcp", "agentkit", "eliza", "api", "contract"] },
+  { group: "Build", pages: ["sdk", "mcp", "agentkit", "eliza", "game", "api", "contract"] },
   { group: "Project", pages: ["token", "roadmap", "glossary", "faq"] },
 ];

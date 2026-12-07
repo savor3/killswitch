@@ -48,6 +48,7 @@ Create an agent in the web app; its connect screen shows the exact steps for eac
 | **Claude Code, Claude Desktop, Cursor, VS Code, Codex** | The local MCP server `killswitch-wallet-mcp` (one command or config block from the connect screen) |
 | **Coinbase AgentKit** | `killswitch-agentkit`: a wallet provider and action provider ([guide](https://usekillswitch.xyz/docs/agentkit)) |
 | **ElizaOS** (v1 and v2) | `killswitch-eliza` plugin ([guide](https://usekillswitch.xyz/docs/eliza)) |
+| **Virtuals GAME** | `killswitch-game`: a GAME worker with the wallet functions ([guide](https://usekillswitch.xyz/docs/game)) |
 | **Own code** | The agent SDK in `packages/sdk` ([guide](https://usekillswitch.xyz/docs/sdk)) |
 
 Every agent gets the same actions: **wallet status**, **send**, **swap**, and **pay an x402 site**.
@@ -59,8 +60,9 @@ Every agent gets the same actions: **wallet status**, **send**, **swap**, and **
 | [`killswitch-wallet-mcp`](https://www.npmjs.com/package/killswitch-wallet-mcp) | Claude Code, Claude Desktop, Cursor, VS Code, Codex (MCP server, run with npx) | `npx -y killswitch-wallet-mcp` |
 | [`killswitch-agentkit`](https://www.npmjs.com/package/killswitch-agentkit) | Coinbase AgentKit | `npm install killswitch-agentkit @coinbase/agentkit zod@3` |
 | [`killswitch-eliza`](https://www.npmjs.com/package/killswitch-eliza) | ElizaOS v1 and v2 | `bun add killswitch-eliza` (or `npm install killswitch-eliza`) |
+| [`killswitch-game`](https://www.npmjs.com/package/killswitch-game) | Virtuals GAME | `npm install killswitch-game @virtuals-protocol/game` |
 
-Their source is in `packages/mcp`, `packages/agentkit` and `packages/eliza`. Each needs the agent's four values (`KS_RELAY`, `KS_ACCOUNT`, `KS_AGENT_ID`, `KS_SESSION_KEY`), shown on the agent's connect screen.
+Their source is in `packages/mcp`, `packages/agentkit`, `packages/eliza` and `packages/game`. Each needs the agent's four values (`KS_RELAY`, `KS_ACCOUNT`, `KS_AGENT_ID`, `KS_SESSION_KEY`), shown on the agent's connect screen.
 
 ### x402 (pay-per-request websites)
 
@@ -121,6 +123,7 @@ Scripts that run against a live network need `KS_RELAY`, `KS_DEPLOYMENT` and a f
 | MCP server | `packages/mcp/` | `wallet_status`, `wallet_send`, `wallet_swap`, `wallet_pay_x402` for Claude Code, Desktop, Cursor, VS Code, Codex |
 | AgentKit plugin | `packages/agentkit/` | Coinbase AgentKit wallet provider + action provider |
 | ElizaOS plugin | `packages/eliza/` | ElizaOS actions and wallet provider, v1 and v2 |
+| Virtuals GAME worker | `packages/game/` | A GAME worker with the four wallet functions, and the wallet's limits as its environment |
 | Web app | `apps/dashboard/` | Create a wallet, add test money, add agents from templates, connect them to an AI app, see caps live, approve or deny held operations, pause, resume, revoke, KILL ALL |
 | Website + docs | `apps/landing/` | usekillswitch.xyz and `/docs` (Markdown in `apps/landing/src/docs/`) |
 | Deploy | `scripts/deploy.ts`, `deployments/` | Contract deployment and the deployed addresses per chain |

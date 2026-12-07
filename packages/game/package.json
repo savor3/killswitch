@@ -1,0 +1,46 @@
+{
+  "name": "killswitch-game",
+  "version": "0.1.0",
+  "description": "Killswitch for Virtuals GAME: give a GAME agent a wallet it can only spend inside the owner's on-chain limits.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  },
+  "peerDependencies": {
+    "@virtuals-protocol/game": ">=0.1.14"
+  },
+  "dependencies": {
+    "viem": "^2.38.0"
+  },
+  "devDependencies": {
+    "@virtuals-protocol/game": "^0.1.14"
+  },
+  "keywords": [
+    "virtuals",
+    "game",
+    "virtuals-protocol",
+    "ai-agent",
+    "wallet",
+    "spending-limits",
+    "x402",
+    "killswitch"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/savor3/killswitch.git",
+    "directory": "packages/game"
+  }
+}

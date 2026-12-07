@@ -271,7 +271,7 @@ function NewAgent({ app, open, onClose, onSubmit, forApp: forAppNow = null }: {
 // or build. VITE_KS_MCP_TGZ points at a local `npm run mcp:pack` tarball, to try the flow before it is published.
 const MCP_TGZ = (import.meta.env.VITE_KS_MCP_TGZ as string | undefined) || "";
 const NPX_ARGS = MCP_TGZ ? ["-y", "-p", MCP_TGZ, "killswitch-wallet-mcp"] : ["-y", "killswitch-wallet-mcp"];
-type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "other" | "claudeai" | "chatgpt" | "agentkit" | "eliza" | "sdk";
+type ConnectTab = "code" | "desktop" | "cursor" | "vscode" | "codex" | "other" | "claudeai" | "chatgpt" | "agentkit" | "eliza" | "game" | "sdk";
 type ConnectGroup = "apps" | "web" | "frameworks" | "sdk";
 /** Where an agent can run, by kind: a row of kinds, then the app within the kind. "soon" entries show but can't be picked. */
 const CONNECT_GROUPS: { id: ConnectGroup; label: string; pick: string; apps: { id: ConnectTab | null; label: string }[] }[] = [
@@ -285,17 +285,17 @@ const CONNECT_GROUPS: { id: ConnectGroup; label: string; pick: string; apps: { i
   { id: "web", label: "Web chat", pick: "Chat app", apps: [{ id: "claudeai", label: "claude.ai" }, { id: "chatgpt", label: "ChatGPT" }] },
   {
     id: "frameworks", label: "Frameworks", pick: "Framework",
-    apps: [{ id: "agentkit", label: "Coinbase AgentKit" }, { id: "eliza", label: "ElizaOS" }, { id: null, label: "Virtuals GAME (soon)" }],
+    apps: [{ id: "agentkit", label: "Coinbase AgentKit" }, { id: "eliza", label: "ElizaOS" }, { id: "game", label: "Virtuals GAME" }],
   },
   { id: "sdk", label: "SDK", pick: "", apps: [{ id: "sdk", label: "Killswitch SDK" }] },
 ];
 /** The docs page for each choice (on the site beside the app), shown as a direct link under its steps. */
 const DOCS: Record<ConnectTab, string> = {
   code: "connect-your-ai", desktop: "connect-your-ai", cursor: "connect-your-ai", vscode: "connect-your-ai", codex: "connect-your-ai",
-  other: "mcp", claudeai: "connect-your-ai", chatgpt: "connect-your-ai", agentkit: "agentkit", eliza: "eliza", sdk: "sdk",
+  other: "mcp", claudeai: "connect-your-ai", chatgpt: "connect-your-ai", agentkit: "agentkit", eliza: "eliza", game: "game", sdk: "sdk",
 };
 const DOCS_TITLE: Record<string, string> = {
-  "connect-your-ai": "Connect your AI", mcp: "MCP server", agentkit: "Coinbase AgentKit", eliza: "ElizaOS", sdk: "Agent SDK",
+  "connect-your-ai": "Connect your AI", mcp: "MCP server", agentkit: "Coinbase AgentKit", eliza: "ElizaOS", game: "Virtuals GAME", sdk: "Agent SDK",
 };
 const groupOf = (t: ConnectTab) => CONNECT_GROUPS.find((g) => g.apps.some((a) => a.id === t))!;
 
@@ -402,6 +402,34 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
         "# 4. Start, in the project folder, and ask it: \"check my wallet\"",
         "elizaos start",
       ].join("\n"),
+    game: (k) =>
+      [
+        "# 1. Install, in your project folder",
+        "#    already using GAME:      npm install killswitch-game",
+        "#    new project, first:      npm init -y",
+        "#                             npm pkg set type=module",
+        "npm install killswitch-game @virtuals-protocol/game",
+        "",
+        "# 2. Save these lines as .env, with your GAME API key (console.game.virtuals.io)",
+        "GAME_API_KEY=your-game-api-key",
+        ...envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`),
+        "",
+        "# 3. Save this as agent.mjs",
+        'import { GameAgent } from "@virtuals-protocol/game";',
+        'import { killswitchConfigFromEnv, killswitchWorker } from "killswitch-game";',
+        "",
+        "const agent = new GameAgent(process.env.GAME_API_KEY, {",
+        '  name: "Wallet agent",',
+        '  goal: "Check the Killswitch wallet, then report its balances and spending limits.",',
+        '  description: "Handles money only through its Killswitch wallet and never retries a refused payment.",',
+        "  workers: [killswitchWorker(killswitchConfigFromEnv())],",
+        "});",
+        "await agent.init();",
+        "for (let i = 0; i < 3; i++) await agent.step({ verbose: true });",
+        "",
+        "# 4. Run it",
+        "node --env-file=.env agent.mjs",
+      ].join("\n"),
     sdk: (k) => envPairs.map(([n, v]) => `${n}=${n === "KS_SESSION_KEY" ? k : v}`).join("\n"),
   };
   const help: Record<ConnectTab, string> = {
@@ -419,12 +447,13 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
       "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status and pays 1 USDC back to your own wallet. Already have an AgentKit agent? Add only the .env lines and killswitchActionProvider to it, and move the money it spends into this protected wallet.",
     eliza:
       "ElizaOS (v1 and v2): install the plugin, put these values in your project's .env and add the plugin to your character (a JSON character: \"killswitch-eliza\" in its plugins, the values in settings.secrets). Your agent gets KILLSWITCH_WALLET_STATUS, KILLSWITCH_SEND, KILLSWITCH_SWAP and KILLSWITCH_PAY_X402, and knows its limits before it replies. Already paying from another wallet? Move that money into this protected wallet.",
+    game: "Virtuals GAME: four steps, ready to run. It needs a GAME API key from console.game.virtuals.io (free to start). The agent gets a Killswitch worker with wallet_status, wallet_send, wallet_swap and wallet_pay_x402, and sees its limits on every step. Already have a GAME agent? Add the .env lines and killswitchWorker(...) to its workers, and move the money it spends into this protected wallet.",
     sdk: "Put these in your agent's environment and use createKillswitchAgent() from packages/sdk.",
   };
   const label: Record<ConnectTab, string> = {
     code: "Terminal", desktop: "claude_desktop_config.json", cursor: "mcp.json", vscode: ".vscode/mcp.json",
     codex: "Terminal", other: "MCP config", claudeai: "Connector link", chatgpt: "Connector link",
-    agentkit: "Environment + agent.ts", eliza: "Terminal + .env + character", sdk: "Environment",
+    agentkit: "Environment + agent.ts", game: "Environment + agent.mjs", eliza: "Terminal + .env + character", sdk: "Environment",
   };
   const group = groupOf(tab);
   const byLink = group.id === "web";
