@@ -1,0 +1,12 @@
+{
+  "kill": "0xd0a522b7b556c7a47dbec2487abbfc6571db6475",
+  "staking": "0xe0715157196cc73ee37ddee3303497aeb1cb0476",
+  "registry": "0xbd18c13a3542c579c813d4311ebfa7abd9506255",
+  "slasher": "0x47a8bfb20d25c925f0fe717f1db5b5bf49645344",
+  "owner": "0xB9E7f9538DAf2bb9fB0F8D1EE7a33F64986833A9",
+  "guardian": "0x804CD5778069769FB4aEfF10637bB46A8F163b44",
+  "bob": "0x566563Cc718b8652bc05f568b0994e0a31FeC50B",
+  "pendingCase": 1,
+  "executableAt": 1796641140,
+  "deployedAt": "2026-12-07T09:59:01.070Z"
+}
