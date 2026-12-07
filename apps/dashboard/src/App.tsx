@@ -10,10 +10,11 @@ import {
   type AccountInfo, type Agent, type Config, type Op, type Owner, type WalletInfo,
 } from "./lib";
 import { ActivityPage, AgentsPage, HomePage, Onboarding, SettingsPage, Skeleton } from "./pages";
+import { StakingPage } from "./staking";
 import { Boot, Offline, Side, Tabs, Top } from "./shell";
 import { balanceUsd, buildGrant, decOf, humanSummary, type Prices, type TemplateId } from "./ui";
 
-export type Page = "home" | "agents" | "activity" | "settings";
+export type Page = "home" | "agents" | "activity" | "staking" | "settings";
 export type Theme = "system" | "light" | "dark";
 export type Created = { label: string; account: Address; agentId: Hex; key: Hex };
 export type GrantForm = { label: string; template: TemplateId; cap: string; cosign: string; wethCap: string; days: string };
@@ -61,7 +62,7 @@ const ls = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
   set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} },
 };
-const PAGES: Page[] = ["home", "agents", "activity", "settings"];
+const PAGES: Page[] = ["home", "agents", "activity", "staking", "settings"];
 const pageFromHash = (): Page => {
   const h = location.hash.replace("#", "");
   return PAGES.includes(h as Page) ? (h as Page) : "home";
@@ -549,6 +550,7 @@ export function App() {
                 {page === "home" && <HomePage app={app} />}
                 {page === "agents" && <AgentsPage app={app} />}
                 {page === "activity" && <ActivityPage app={app} />}
+                {page === "staking" && <StakingPage app={app} />}
                 {page === "settings" && <SettingsPage app={app} />}
               </div>
             )}

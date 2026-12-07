@@ -14,9 +14,10 @@ const NAV: { id: Page; label: string; icon: string }[] = [
   { id: "home", label: "Home", icon: "home" },
   { id: "agents", label: "Agents", icon: "bot" },
   { id: "activity", label: "Activity", icon: "activity" },
+  { id: "staking", label: "Staking", icon: "lock" },
   { id: "settings", label: "Settings", icon: "settings" },
 ];
-const TITLE: Record<Page, string> = { home: "Home", agents: "Agents", activity: "Activity", settings: "Settings" };
+const TITLE: Record<Page, string> = { home: "Home", agents: "Agents", activity: "Activity", staking: "Staking", settings: "Settings" };
 
 const ls = {
   get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } },
