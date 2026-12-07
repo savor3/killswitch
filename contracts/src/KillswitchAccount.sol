@@ -30,6 +30,29 @@ interface ISpendPermissionManager {
     function spend(SpendPermission calldata spendPermission, uint160 value) external;
 }
 
+/// @dev MetaMask's Delegation Framework (ERC-7710; MetaMask Advanced Permissions, ERC-7715, are delegations): a
+///      MetaMask account delegates to this wallet, with caveats such as "at most N of a token per period", and this
+///      wallet redeems the delegation through the DelegationManager, which has the MetaMask account make the call.
+interface IDelegationManager {
+    function redeemDelegations(bytes[] calldata permissionContexts, bytes32[] calldata modes, bytes[] calldata executionCallDatas) external;
+}
+
+/// @dev The DelegationManager's own types, to read a permission context (abi.encode(Delegation[]), leaf first).
+struct MMCaveat {
+    address enforcer;
+    bytes terms;
+    bytes args;
+}
+
+struct MMDelegation {
+    address delegate;
+    address delegator;
+    bytes32 authority;
+    MMCaveat[] caveats;
+    uint256 salt;
+    bytes signature;
+}
+
 /// @title KillswitchAccount
 /// @notice A non-custodial smart wallet. The owner keeps full control; AI agents get
 ///         narrow, capped, expiring permissions enforced by this contract. A guardian
@@ -98,6 +121,9 @@ contract KillswitchAccount is EIP712 {
     uint256 public constant MAX_RULES = 16;
     /// @notice Coinbase's Spend Permission Manager (canonical address), through which a Base Account funds this wallet.
     address public constant SPEND_PERMISSION_MANAGER = 0xf85210B21cC50302F477BA56686d2019dC9b67Ad;
+    /// @notice MetaMask's DelegationManager (Delegation Framework v1.3, same address on its supported networks), through
+    ///         which a MetaMask account funds this wallet.
+    address public constant DELEGATION_MANAGER = 0xdb9B1e94B5b69Df7e401DDbedE43491141047dB3;
 
     // ------------------------------------------------------------------ storage
     address public owner;
@@ -211,7 +237,7 @@ contract KillswitchAccount is EIP712 {
             if (r.target == address(this)) revert SelfCallForbidden();
             // an agent may not pull from the Base Account itself: money pulled in within its own op would offset what
             // it sends out, and the cap (measured by balance change) would not see that spending. Only fund() pulls.
-            if (r.target == SPEND_PERMISSION_MANAGER) revert CallNotAllowed(r.target, r.selector);
+            if (r.target == SPEND_PERMISSION_MANAGER || r.target == DELEGATION_MANAGER) revert CallNotAllowed(r.target, r.selector);
             // any token-moving selector must be on a token that is capped
             if (r.selector == TRANSFER || r.selector == APPROVE || r.selector == TRANSFER_FROM) {
                 if (_limitIndex(agentId, r.target) == type(uint256).max) revert UncappedTokenRule(r.target);
@@ -283,6 +309,36 @@ contract KillswitchAccount is EIP712 {
     function fund(ISpendPermissionManager.SpendPermission calldata p, uint160 value) external nonReentrant {
         if (msg.sender != owner && msg.sender != guardian) revert NotOwnerOrGuardian();
         _fund(p, value);
+    }
+
+    /// @notice Pull `value` of `token` from the owner's MetaMask account into this wallet, by redeeming the delegation
+    ///         (an Advanced Permission) it granted this wallet. Same rules as fund(): the owner or the guardian, only from
+    ///         the account the owner named as the token's funding source, only into this wallet, the exact amount;
+    ///         MetaMask's own caveats (its per-period limit) are enforced by MetaMask's contracts on top.
+    function fundByDelegation(bytes calldata permissionContext, address token, uint256 value) external nonReentrant {
+        if (msg.sender != owner && msg.sender != guardian) revert NotOwnerOrGuardian();
+        _fundByDelegation(permissionContext, token, value);
+    }
+
+    /// @notice Dry run of an agent op as if this wallet were first funded through Coinbase spend permissions and/or
+    ///         MetaMask delegations. Always reverts; state is never kept.
+    function simulateFundedAll(
+        bytes32 agentId,
+        Call[] calldata calls,
+        ISpendPermissionManager.SpendPermission[] calldata permissions,
+        uint160[] calldata values,
+        bytes[] calldata permissionContexts,
+        address[] calldata tokens,
+        uint256[] calldata amounts
+    ) external nonReentrant {
+        if (permissions.length != values.length || permissionContexts.length != tokens.length || tokens.length != amounts.length) {
+            revert FundingNotAllowed();
+        }
+        for (uint256 i; i < permissions.length; ++i) _fund(permissions[i], values[i]);
+        for (uint256 i; i < permissionContexts.length; ++i) _fundByDelegation(permissionContexts[i], tokens[i], amounts[i]);
+        _checkAgent(_agents[agentId]);
+        (uint256[] memory outflows,) = _run(agentId, calls);
+        revert SimulationResult(outflows);
     }
 
     /// @notice Dry run of an agent op as if this wallet were first funded through the given spend permissions, for
@@ -530,6 +586,26 @@ contract KillswitchAccount is EIP712 {
         uint256 received = IERC20(p.token).balanceOf(address(this)) - before;
         if (received != value) revert FundingShort(received, value);
         emit Funded(p.token, p.account, value, msg.sender);
+    }
+
+    function _fundByDelegation(bytes calldata permissionContext, address token, uint256 value) internal {
+        address source = fundingSource[token];
+        // the delegation chain: its first link names this wallet as the delegate, its root is the owner's named account
+        MMDelegation[] memory chain = abi.decode(permissionContext, (MMDelegation[]));
+        if (
+            chain.length == 0 || source == address(0) || token.code.length == 0 || chain[0].delegate != address(this)
+                || chain[chain.length - 1].delegator != source
+        ) revert FundingNotAllowed();
+        bytes[] memory contexts = new bytes[](1);
+        contexts[0] = permissionContext;
+        bytes32[] memory modes = new bytes32[](1); // ERC-7579 single call, default exec type
+        bytes[] memory executions = new bytes[](1);
+        executions[0] = abi.encodePacked(token, uint256(0), abi.encodeCall(IERC20.transfer, (address(this), value)));
+        uint256 before = IERC20(token).balanceOf(address(this));
+        IDelegationManager(DELEGATION_MANAGER).redeemDelegations(contexts, modes, executions);
+        uint256 received = IERC20(token).balanceOf(address(this)) - before;
+        if (received != value) revert FundingShort(received, value);
+        emit Funded(token, source, value, msg.sender);
     }
 
     function _revertCosign(bytes32 agentId, uint256[] memory outflows) internal view {

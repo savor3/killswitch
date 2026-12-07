@@ -98,7 +98,7 @@ async function environment(config: KillswitchConfig) {
       allowed: s.rules.map((r: any) => r.name),
       spending_left_this_period: s.limits.map((l: any) => l.text),
       balances,
-      ...(funding.length ? { also_available: funding.map((f) => `${f.available} ${f.token} from the owner's Base Account, pulled when a payment needs it`) } : {}),
+      ...(funding.length ? { also_available: funding.map((f) => `${f.available} ${f.token} from the owner's ${f.kind === "metamask" ? "MetaMask" : "Base Account"}, pulled when a payment needs it`) } : {}),
       rules: "The wallet owner's limits are enforced on-chain. Payments over a cap are refused; new recipients may be held for the owner.",
     };
   } catch (e) {

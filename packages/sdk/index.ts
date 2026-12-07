@@ -117,11 +117,11 @@ export function createKillswitchAgent(opts: AgentOptions) {
 
   /** Money the wallet can draw on beyond its own balance: the owner's Base Account, per token, and what is left of
    *  its spend permission this period. Pulled automatically when a payment needs it. Empty if none is set up. */
-  async function funding(): Promise<{ token: string; available: string; baseAccount: string }[]> {
+  async function funding(): Promise<{ token: string; available: string; baseAccount: string; kind: string }[]> {
     const r = await api<{ funding: any[] }>(`/v1/accounts/${opts.account}/funding`).catch(() => ({ funding: [] }));
     return r.funding
       .filter((f) => f.active)
-      .map((f) => ({ token: f.token, available: String(f.available), baseAccount: f.baseAccount }));
+      .map((f) => ({ token: f.token, available: String(f.available), baseAccount: f.source ?? f.baseAccount, kind: f.kind ?? "coinbase" }));
   }
 
   /** Sign and submit raw calls. `intent` is what the agent says it is doing; the guardian compares it with the real effect. */

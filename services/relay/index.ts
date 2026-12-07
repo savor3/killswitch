@@ -139,8 +139,8 @@ app.get("/v1/accounts/:account/funding", async (c) => send(c, await funding.info
 app.post("/v1/accounts/:account/funding", async (c) => {
   const account = addr(c.req.param("account"));
   const body = await c.req.json().catch(() => ({}));
-  if (!body?.permission) throw new ClientError("permission is required");
-  return send(c, await funding.register(account, body.permission, body.signature));
+  if (!body?.permission && body?.kind !== "metamask") throw new ClientError("permission (Coinbase) or kind: \"metamask\" with context is required");
+  return send(c, await funding.register(account, body));
 });
 
 app.get("/v1/accounts/:account/agents/:id", async (c) => {

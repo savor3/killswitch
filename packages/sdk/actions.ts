@@ -101,7 +101,7 @@ export function walletActions(agent: KillswitchAgent, opts: RunOptions = {}) {
           balances: b,
           ...(f.length
             ? {
-                alsoAvailable: f.map((x) => `${x.available} ${x.token} more from the owner's Base Account (pulled automatically when a payment needs it)`),
+                alsoAvailable: f.map((x) => `${x.available} ${x.token} more from the owner's ${x.kind === "metamask" ? "MetaMask" : "Base Account"} (pulled automatically when a payment needs it)`),
               }
             : {}),
           networkFees: "Paid by the Killswitch relayer. This wallet needs no ETH for gas; the agent never pays fees.",

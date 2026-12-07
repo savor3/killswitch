@@ -1,7 +1,7 @@
 {
   "chainId": 84532,
   "rpc": "https://sepolia.base.org",
-  "factory": "0x50e139d3e538014628728e211cefc323eb0ce42b",
+  "factory": "0xd1a29c4356aa1ca0158fa98206948e92fc8aade8",
   "dex": "0x9ebf7617a97378fad6132ce05f39036e61d00717",
   "tokens": {
     "USDC": {
@@ -20,8 +20,12 @@
       "decimals": 6
     }
   },
-  "deployedAt": 68512984,
+  "deployedAt": 68533690,
   "previousFactories": [
+    {
+      "address": "0x50e139d3e538014628728e211cefc323eb0ce42b",
+      "deployedAt": 68512984
+    },
     {
       "address": "0x5972d1045f21c490c8cf7a9c6e7fe8b2be49b699",
       "deployedAt": 67353351

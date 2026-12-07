@@ -91,3 +91,45 @@ export const CoinbaseSmartWalletFactoryAbi = [
 export const CoinbaseSmartWalletAbi = [
   { type: "function", name: "execute", stateMutability: "payable", inputs: [{ name: "target", type: "address" }, { name: "value", type: "uint256" }, { name: "data", type: "bytes" }], outputs: [] },
 ] as const;
+
+// ------------------------------------------------------------------ MetaMask (Delegation Framework, Advanced Permissions)
+/** MetaMask's DelegationManager (Delegation Framework v1.3): the same address on the networks it supports. */
+export const DELEGATION_MANAGER: Address = "0xdb9B1e94B5b69Df7e401DDbedE43491141047dB3";
+/** MetaMask's ERC20PeriodTransferEnforcer: the caveat behind an "ERC-20 periodic" Advanced Permission. */
+export const ERC20_PERIOD_TRANSFER_ENFORCER: Address = "0x474e3Ae7E169e940607cC624Da8A15Eb120139aB";
+
+/** The DelegationManager's Delegation struct, for reading a permission context: abi.encode(Delegation[]), leaf first. */
+export const DelegationTuple = {
+  type: "tuple",
+  components: [
+    { name: "delegate", type: "address" },
+    { name: "delegator", type: "address" },
+    { name: "authority", type: "bytes32" },
+    { name: "caveats", type: "tuple[]", components: [{ name: "enforcer", type: "address" }, { name: "terms", type: "bytes" }, { name: "args", type: "bytes" }] },
+    { name: "salt", type: "uint256" },
+    { name: "signature", type: "bytes" },
+  ],
+} as const;
+
+export const DelegationManagerAbi = [
+  { type: "function", name: "getDelegationHash", stateMutability: "pure", inputs: [{ ...DelegationTuple, name: "_input" }], outputs: [{ type: "bytes32" }] },
+  { type: "function", name: "disabledDelegations", stateMutability: "view", inputs: [{ name: "", type: "bytes32" }], outputs: [{ type: "bool" }] },
+  { type: "error", name: "InvalidDelegate", inputs: [] },
+  { type: "error", name: "InvalidDelegator", inputs: [] },
+  { type: "error", name: "CannotUseADisabledDelegation", inputs: [] },
+  { type: "error", name: "InvalidERC1271Signature", inputs: [] },
+  { type: "error", name: "InvalidEOASignature", inputs: [] },
+  { type: "error", name: "InvalidAuthority", inputs: [] },
+] as const;
+
+export const Erc20PeriodEnforcerAbi = [
+  {
+    type: "function", name: "getAvailableAmount", stateMutability: "view",
+    inputs: [{ name: "_delegationHash", type: "bytes32" }, { name: "_delegationManager", type: "address" }, { name: "_terms", type: "bytes" }],
+    outputs: [{ name: "availableAmount_", type: "uint256" }, { name: "isNewPeriod_", type: "bool" }, { name: "currentPeriod_", type: "uint256" }],
+  },
+  {
+    type: "function", name: "getTermsInfo", stateMutability: "pure", inputs: [{ name: "_terms", type: "bytes" }],
+    outputs: [{ name: "token_", type: "address" }, { name: "periodAmount_", type: "uint256" }, { name: "periodDuration_", type: "uint256" }, { name: "startDate_", type: "uint256" }],
+  },
+] as const;

@@ -154,6 +154,27 @@ export async function simulateFunded(
   }
 }
 
+/** The same dry run funded from both kinds of source: Coinbase spend permissions and MetaMask delegations (wallets
+ *  made since MetaMask funding). */
+export async function simulateFundedAll(
+  account: Address, agentId: Hex, calls: Call[],
+  coinbase: { permission: SpendPermission; value: bigint }[], metamask: { context: Hex; token: Address; value: bigint }[],
+): Promise<{ ok: true; outflows: bigint[] } | { ok: false; data?: Hex }> {
+  try {
+    await pub.simulateContract({
+      address: account, abi: KillswitchAccountAbi, functionName: "simulateFundedAll", account: relayer.account,
+      args: [agentId, calls, coinbase.map((f) => f.permission), coinbase.map((f) => f.value), metamask.map((m) => m.context), metamask.map((m) => m.token), metamask.map((m) => m.value)],
+    });
+    return { ok: false, data: undefined };
+  } catch (e) {
+    if (e instanceof BaseError) {
+      const r = e.walk((x) => x instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null;
+      if (r?.data?.errorName === "SimulationResult") return { ok: true, outflows: [...(r.data.args![0] as readonly bigint[])] };
+    }
+    return { ok: false, data: revertData(e) };
+  }
+}
+
 /** The Base Account a wallet may be funded from in a token, or null (none named, or a wallet from before funding). */
 export async function fundingSource(account: Address, token: Address): Promise<Address | null> {
   try {
@@ -214,6 +235,16 @@ export function guardianFund(account: Address, permission: SpendPermission, valu
     const hash = await guardianWallet.writeContract({ address: account, abi: KillswitchAccountAbi, functionName: "fund", args: [permission, value] });
     const receipt = await pub.waitForTransactionReceipt({ hash });
     if (receipt.status !== "success") throw new Error("funding from the Base Account reverted");
+    return hash;
+  });
+}
+
+/** Pull `value` from the owner's MetaMask account by redeeming its Advanced Permission, right before a payment runs. */
+export function guardianFundByDelegation(account: Address, context: Hex, token: Address, value: bigint) {
+  return serial(async () => {
+    const hash = await guardianWallet.writeContract({ address: account, abi: KillswitchAccountAbi, functionName: "fundByDelegation", args: [context, token, value] });
+    const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Error("funding from MetaMask reverted");
     return hash;
   });
 }

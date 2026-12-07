@@ -10,7 +10,7 @@ import {
   type Hex,
 } from "viem";
 import { KillswitchAccountAbi } from "./abi.js";
-import { SpendPermissionManagerAbi } from "./spendPermission.js";
+import { DelegationManagerAbi, SpendPermissionManagerAbi } from "./spendPermission.js";
 
 export type Call = { target: Address; value: bigint; data: Hex };
 export type WireCall = { target: Address; value: string; data: Hex };
@@ -105,7 +105,10 @@ export function explainRevert(dep: Deployment, data: Hex | undefined): { name: s
   if (!data || data === "0x") return { name: "Unknown", human: "transaction reverted" };
   try {
     // the wallet's own errors, or Coinbase's spend permission manager's when funding from a Base Account fails
-    const err = decodeErrorResult({ abi: [...KillswitchAccountAbi, ...SpendPermissionManagerAbi.filter((x) => x.type === "error")], data });
+    const err = decodeErrorResult({
+      abi: [...KillswitchAccountAbi, ...SpendPermissionManagerAbi.filter((x) => x.type === "error"), ...DelegationManagerAbi.filter((x) => x.type === "error")],
+      data,
+    });
     const a = (err.args ?? []) as readonly any[];
     const f = (t: string, v: bigint) => fmt(dep, t, v);
     const human: Record<string, () => string> = {
@@ -132,6 +135,16 @@ export function explainRevert(dep: Deployment, data: Hex | undefined): { name: s
       UnauthorizedSpendPermission: () => "the Coinbase spend permission is not approved, or was revoked in the Base Account",
       BeforeSpendPermissionStart: () => "the Coinbase spend permission hasn't started yet",
       AfterSpendPermissionEnd: () => "the Coinbase spend permission has ended",
+      CannotUseADisabledDelegation: () => "the MetaMask permission was turned off in MetaMask",
+      InvalidDelegate: () => "the MetaMask permission was not given to this wallet",
+      InvalidERC1271Signature: () => "the MetaMask permission's signature is not valid (was the account changed?)",
+      InvalidEOASignature: () => "the MetaMask permission's signature is not valid",
+      Error: () =>
+        /transfer-amount-exceeded/.test(String(a[0]))
+          ? "not enough left in the MetaMask permission this period: its own limit is used up"
+          : /expired|not-started|before-start/i.test(String(a[0]))
+            ? "the MetaMask permission isn't active (expired or not started)"
+            : `reverted: ${a[0]}`,
     };
     return { name: err.errorName, args: a, human: human[err.errorName]?.() ?? err.errorName };
   } catch {

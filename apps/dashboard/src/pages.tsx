@@ -537,8 +537,8 @@ export function SettingsPage({ app }: { app: App }) {
         <Connections app={app} />
       </Set>
       <Set
-        title="Coinbase Base Account"
-        text="Keep your money in your Coinbase Base Account and let this wallet draw on it only when an agent's payment needs it, up to a daily limit you set in Coinbase. Agents' own limits still apply; held or refused payments take nothing. Stop it here or in Coinbase at any time."
+        title="Fund from your own wallet"
+        text="Keep your money in your own MetaMask or Coinbase wallet and let this wallet draw on it only when an agent's payment needs it, up to a daily limit you approve in that wallet. Agents' own limits still apply; held or refused payments take nothing. Stop it here, or in MetaMask or Coinbase, at any time."
       >
         <BaseAccountFunding app={app} />
       </Set>
@@ -640,6 +640,7 @@ const SPEND_PERMISSION_FIELDS = [
 ];
 
 type Funding = {
+  kind?: "coinbase" | "metamask";
   token: string; address: Address; baseAccount: Address; active: boolean;
   balance: string; leftThisPeriod: string; available: string; allowance: string; periodSeconds: number; ends: number;
 };
@@ -651,6 +652,7 @@ function BaseAccountFunding({ app }: { app: App }) {
   const [supported, setSupported] = useState<boolean | null>(null);
   const [form, setForm] = useState(false);
   const [token, setToken] = useState("USDC");
+  const [via, setVia] = useState<"metamask" | "coinbase">(app.owner.kind === "browser" ? "metamask" : "coinbase");
   const [limit, setLimit] = useState("50");
   const [step, setStep] = useState("");
   const tokens = Object.entries(cfg.tokens).filter(([k]) => k === "USDC" || k === "CUSDC");
@@ -776,6 +778,57 @@ function BaseAccountFunding({ app }: { app: App }) {
       setStep("");
     }
   };
+  /** MetaMask: an Advanced Permission (ERC-7715, "ERC-20 periodic") from the owner's own MetaMask account to this
+   *  wallet, approved in MetaMask's own popup. The money stays in that MetaMask account. */
+  const connectMetaMask = async () => {
+    const t = cfg.tokens[token];
+    try {
+      if (app.owner.kind !== "browser") throw new Error("Connect with MetaMask (not the local test wallet) to use this");
+      setStep("Approve the daily limit in MetaMask…");
+      const { erc7715ProviderActions } = await import("@metamask/smart-accounts-kit/actions");
+      const { decodeDelegations } = await import("@metamask/smart-accounts-kit/utils");
+      const client = (app.owner.wallet as any).extend(erc7715ProviderActions());
+      const now = Math.floor(Date.now() / 1000);
+      const granted = await client.requestExecutionPermissions([
+        {
+          chainId: cfg.chainId,
+          from: app.owner.address,
+          to: app.account,
+          expiry: now + 365 * 86400,
+          permission: {
+            type: "erc20-token-periodic",
+            data: {
+              tokenAddress: t.address,
+              periodAmount: parseUnits(limit || "0", t.decimals),
+              periodDuration: 86400,
+              justification: `Your Killswitch wallet ${short(app.account)} draws on this only when one of your agents' payments needs it, within the agent's own limits.`,
+            },
+            isAdjustmentAllowed: true,
+          },
+        },
+      ]);
+      const g = granted?.[0];
+      if (!g?.context) throw new Error("MetaMask didn't return a permission");
+      const delegations = decodeDelegations(g.context);
+      const source = getAddress(delegations[delegations.length - 1].delegator);
+      const pub = createPublicClient({ chain: chainOf(cfg), transport: http(cfg.rpc) });
+      const current = await pub.readContract({ address: app.account, abi: KillswitchAccountAbi, functionName: "fundingSource", args: [t.address] });
+      if (current.toLowerCase() !== source.toLowerCase()) {
+        setStep("Naming it on your wallet (sign in MetaMask)…");
+        if (!(await app.ownerTx(`Naming MetaMask ${short(source)} as funding source`, app.account, KillswitchAccountAbi, "setFundingSource", [t.address, source], { text: "MetaMask named as the funding source." }))) return;
+      }
+      setStep("Saving…");
+      await api(`/v1/accounts/${app.account}/funding`, { method: "POST", body: JSON.stringify({ kind: "metamask", context: g.context, delegationManager: g.delegationManager }) });
+      toasts.show({ tone: "ok", title: "MetaMask connected", text: `This wallet can now draw up to ${limit} ${t.symbol} a day from your MetaMask ${short(source)}, only when an agent's payment needs it.` });
+      setForm(false);
+      await load();
+    } catch (e: any) {
+      const msg = e?.shortMessage ?? e?.message ?? "Could not connect MetaMask";
+      toasts.show({ tone: /reject|denied|cancel/i.test(msg) ? "off" : "bad", text: msg });
+    } finally {
+      setStep("");
+    }
+  };
   const stop = (f: Funding) =>
     app.ownerTx(`Stopping funding from ${short(f.baseAccount)}`, app.account, KillswitchAccountAbi, "setFundingSource", [f.address, "0x0000000000000000000000000000000000000000"], {
       text: `This wallet no longer draws on ${short(f.baseAccount)}. To remove the permission in Coinbase too, revoke it at keys.coinbase.com.`,
@@ -798,13 +851,13 @@ function BaseAccountFunding({ app }: { app: App }) {
       {list.length > 0 && (
         <div className="group kvs">
           {list.map((f) => (
-            <Kv key={f.token} k={`${f.token} · Base Account ${short(f.baseAccount)}`}>
+            <Kv key={f.token} k={`${f.token} · ${f.kind === "metamask" ? "MetaMask" : "Coinbase"} ${short(f.baseAccount)}`}>
               <span>
                 {f.active
                   ? `${f.balance} there · ${f.leftThisPeriod} of ${f.allowance} left today`
                   : "stopped"}
               </span>
-              {f.active && cfg.chainId !== 8453 && f.token === "USDC" && (
+              {f.active && cfg.chainId !== 8453 && f.token === "USDC" && f.kind !== "metamask" && (
                 <Btn kind="ghost" size="sm" disabled={!!app.busy} onClick={() => topUp(f)}>Add test USDC</Btn>
               )}
               {f.active && (
@@ -815,10 +868,16 @@ function BaseAccountFunding({ app }: { app: App }) {
         </div>
       )}
       {!list.length && !form && (
-        <Empty title="No Base Account connected" text="Connect your Coinbase Base Account to keep your money there until a payment needs it." />
+        <Empty title="No wallet connected" text="Connect your MetaMask or Coinbase wallet to keep your money there until a payment needs it." />
       )}
       {form ? (
         <div className="group kvs">
+          <Kv k="From">
+            <select value={via} onChange={(e) => setVia(e.target.value as "metamask" | "coinbase")} disabled={!!step}>
+              <option value="metamask" disabled={app.owner.kind !== "browser"}>MetaMask (this wallet's owner)</option>
+              <option value="coinbase">Coinbase</option>
+            </select>
+          </Kv>
           <Kv k="Token">
             <select value={token} onChange={(e) => setToken(e.target.value)} disabled={!!step}>
               {tokens.map(([k, t]) => (
@@ -829,7 +888,7 @@ function BaseAccountFunding({ app }: { app: App }) {
           <Kv k="Most this wallet may draw per day">
             <input type="text" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^0-9.]/g, ""))} disabled={!!step} style={{ width: "7em" }} />
           </Kv>
-          {cfg.chainId !== 8453 && (
+          {via === "coinbase" && cfg.chainId !== 8453 && (
             <p className="fine">
               On test networks Coinbase's popup doesn't sign, so this makes a real Coinbase smart wallet (Coinbase's own contract, the one behind a
               Base Account) owned by your browser wallet, and you approve the daily limit with it. Everything after that runs through Coinbase's
@@ -837,7 +896,11 @@ function BaseAccountFunding({ app }: { app: App }) {
             </p>
           )}
           <div className="acts">
-            {cfg.chainId === 8453 ? (
+            {via === "metamask" ? (
+              <Btn kind="ink" size="sm" disabled={!!step || !!app.busy || !(Number(limit) > 0)} onClick={connectMetaMask}>
+                {step || "Approve in MetaMask"}
+              </Btn>
+            ) : cfg.chainId === 8453 ? (
               <Btn kind="ink" size="sm" disabled={!!step || !!app.busy || !(Number(limit) > 0)} onClick={connect}>
                 {step || "Connect in Coinbase"}
               </Btn>
@@ -852,7 +915,7 @@ function BaseAccountFunding({ app }: { app: App }) {
       ) : (
         <div className="acts">
           <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={() => setForm(true)}>
-            <Icon name="plus" size={13} /> Connect Base Account
+            <Icon name="plus" size={13} /> Connect a wallet
           </Btn>
         </div>
       )}

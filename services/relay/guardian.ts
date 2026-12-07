@@ -225,7 +225,11 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
 /** The dry run, funded from the owner's Base Account when the wallet is short and the owner set one up. */
 async function simulateWithFunding(account: Address, agentId: Hex, calls: Call[], decoded: Decoded[]) {
   const pulls = await funding.plan(account, decoded);
-  return pulls.length ? chain.simulateFunded(account, agentId, calls, pulls) : chain.simulate(account, agentId, calls);
+  if (!pulls.length) return chain.simulate(account, agentId, calls);
+  const coinbase = pulls.flatMap((p) => (p.kind === "coinbase" ? [{ permission: p.permission, value: p.value }] : []));
+  const metamask = pulls.flatMap((p) => (p.kind === "metamask" ? [{ context: p.context, token: p.token, value: p.value }] : []));
+  // wallets from before MetaMask funding only have simulateFunded (Coinbase only)
+  return metamask.length ? chain.simulateFundedAll(account, agentId, calls, coinbase, metamask) : chain.simulateFunded(account, agentId, calls, coinbase);
 }
 
 async function execute(
@@ -236,14 +240,17 @@ async function execute(
   // payment moves nothing out of it)
   try {
     for (const pull of await funding.plan(p.account, decodeCalls(p.calls, p.account))) {
-      const tx = await chain.guardianFund(p.account, pull.permission, pull.value);
-      p.reasons = [...p.reasons, `funded ${fmt(dep, pull.token, pull.value)} from the owner's Base Account (tx ${short(tx)})`];
+      const tx = pull.kind === "coinbase"
+        ? await chain.guardianFund(p.account, pull.permission, pull.value)
+        : await chain.guardianFundByDelegation(p.account, pull.context, pull.token, pull.value);
+      const from = pull.kind === "coinbase" ? "the owner's Base Account" : "the owner's MetaMask";
+      p.reasons = [...p.reasons, `funded ${fmt(dep, pull.token, pull.value)} from ${from} (tx ${short(tx)})`];
     }
   } catch (e) {
     const why = explainRevert(dep, chain.revertData(e)).human;
-    store.updateOp(id, { status: "failed", verdict: p.verdict, error: `funding from the Base Account failed: ${why}` });
+    store.updateOp(id, { status: "failed", verdict: p.verdict, error: `funding from the owner's wallet failed: ${why}` });
     emit(p.account, "op", { id });
-    return { id, status: "failed", verdict: p.verdict, reasons: [...p.reasons, `funding from the Base Account failed: ${why}`] };
+    return { id, status: "failed", verdict: p.verdict, reasons: [...p.reasons, `funding from the owner's wallet failed: ${why}`] };
   }
   const agent = await chain.readAgent(p.account, p.agentId);
   const guardianSig = p.needsCosign
