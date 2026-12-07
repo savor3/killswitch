@@ -79,3 +79,15 @@ export const SpendPermissionManagerAbi = [
   { type: "error", name: "InvalidSignature", inputs: [] },
   { type: "error", name: "ZeroValue", inputs: [] },
 ] as const;
+
+/** Coinbase's smart wallet factory (the contract behind a Base Account): same address on Base and Base Sepolia. */
+export const COINBASE_SMART_WALLET_FACTORY: Address = "0x0BA5ED0c6AA8c49038F819E587E2633c4A9F428a";
+
+export const CoinbaseSmartWalletFactoryAbi = [
+  { type: "function", name: "createAccount", stateMutability: "payable", inputs: [{ name: "owners", type: "bytes[]" }, { name: "nonce", type: "uint256" }], outputs: [{ type: "address" }] },
+  { type: "function", name: "getAddress", stateMutability: "view", inputs: [{ name: "owners", type: "bytes[]" }, { name: "nonce", type: "uint256" }], outputs: [{ type: "address" }] },
+] as const;
+
+export const CoinbaseSmartWalletAbi = [
+  { type: "function", name: "execute", stateMutability: "payable", inputs: [{ name: "target", type: "address" }, { name: "value", type: "uint256" }, { name: "data", type: "bytes" }], outputs: [] },
+] as const;

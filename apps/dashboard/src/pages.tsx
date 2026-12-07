@@ -1,8 +1,10 @@
 // The four pages and the first run. Home leads with where things stand and what needs you; Agents and Activity
 // are lists you open into the detail drawer; Settings is grouped rows.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { createPublicClient, getAddress, http, keccak256, parseUnits, toHex, type Address, type Hex } from "viem";
-import { SPEND_PERMISSION_MANAGER } from "../../../shared/spendPermission";
+import { createPublicClient, encodeAbiParameters, encodeFunctionData, getAddress, http, keccak256, parseUnits, toHex, type Address, type Hex } from "viem";
+import {
+  COINBASE_SMART_WALLET_FACTORY, CoinbaseSmartWalletAbi, CoinbaseSmartWalletFactoryAbi, SPEND_PERMISSION_MANAGER, SpendPermissionManagerAbi, permissionToWire,
+} from "../../../shared/spendPermission";
 import { KillswitchAccountAbi, MockERC20Abi } from "../../../shared/abi";
 import type { App } from "./App";
 import { Aurora } from "./aurora";
@@ -731,6 +733,49 @@ function BaseAccountFunding({ app }: { app: App }) {
       setStep("");
     }
   };
+  /**
+   * Testnet: Coinbase's popup doesn't sign on test networks, so make a real Coinbase smart wallet (Coinbase's own
+   * factory, the contract behind a Base Account) owned by your browser wallet and by Coinbase's SpendPermissionManager,
+   * as a Base Account is, and approve the daily limit from it with your browser wallet. Everything after that runs
+   * through Coinbase's real contracts exactly as on mainnet; only who signs differs.
+   */
+  const connectTest = async () => {
+    const t = cfg.tokens[token];
+    const pub = createPublicClient({ chain: chainOf(cfg), transport: http(cfg.rpc) });
+    const me = app.owner.address;
+    try {
+      const owners = [encodeAbiParameters([{ type: "address" }], [me]), encodeAbiParameters([{ type: "address" }], [SPEND_PERMISSION_MANAGER])];
+      const nonce = BigInt(keccak256(toHex(`killswitch-test-base-account-${app.account}`)));
+      const cb = await pub.readContract({ address: COINBASE_SMART_WALLET_FACTORY, abi: CoinbaseSmartWalletFactoryAbi, functionName: "getAddress", args: [owners, nonce] });
+      const code = await pub.getCode({ address: cb });
+      if (!code || code.length <= 2) {
+        setStep("Creating a test Coinbase wallet (sign in your wallet)…");
+        if (!(await app.ownerTx("Creating a test Coinbase smart wallet", COINBASE_SMART_WALLET_FACTORY, CoinbaseSmartWalletFactoryAbi, "createAccount", [owners, nonce], { text: `Test Coinbase wallet ${short(cb)} created.` }))) return;
+      }
+      const current = await pub.readContract({ address: app.account, abi: KillswitchAccountAbi, functionName: "fundingSource", args: [t.address] });
+      if (current.toLowerCase() !== cb.toLowerCase()) {
+        setStep("Naming it on your wallet (sign in your wallet)…");
+        if (!(await app.ownerTx(`Naming ${short(cb)} as funding source`, app.account, KillswitchAccountAbi, "setFundingSource", [t.address, cb], { text: "Test Coinbase wallet named." }))) return;
+      }
+      const now = Math.floor(Date.now() / 1000);
+      const permission = {
+        account: cb, spender: getAddress(app.account), token: getAddress(t.address), allowance: parseUnits(limit || "0", t.decimals),
+        period: 86400, start: now - 60, end: 281474976710655, salt: BigInt(now), extraData: "0x" as Hex,
+      };
+      setStep("Approving the daily limit (sign in your wallet)…");
+      const approve = encodeFunctionData({ abi: SpendPermissionManagerAbi, functionName: "approve", args: [permission] });
+      if (!(await app.ownerTx(`Approving ${limit} ${t.symbol} a day from ${short(cb)}`, cb, CoinbaseSmartWalletAbi, "execute", [SPEND_PERMISSION_MANAGER, 0n, approve], { text: "Daily limit approved in the Coinbase wallet." }))) return;
+      setStep("Saving…");
+      await api(`/v1/accounts/${app.account}/funding`, { method: "POST", body: JSON.stringify({ permission: permissionToWire(permission) }) });
+      toasts.show({ tone: "ok", title: "Test Coinbase wallet connected", text: `This wallet can draw up to ${limit} ${t.symbol} a day from ${short(cb)}. Add test USDC to it, then let an agent pay.` });
+      setForm(false);
+      await load();
+    } catch (e: any) {
+      toasts.show({ tone: "bad", text: e?.shortMessage ?? e?.message ?? "Could not set up the test Coinbase wallet" });
+    } finally {
+      setStep("");
+    }
+  };
   const stop = (f: Funding) =>
     app.ownerTx(`Stopping funding from ${short(f.baseAccount)}`, app.account, KillswitchAccountAbi, "setFundingSource", [f.address, "0x0000000000000000000000000000000000000000"], {
       text: `This wallet no longer draws on ${short(f.baseAccount)}. To remove the permission in Coinbase too, revoke it at keys.coinbase.com.`,
@@ -784,10 +829,23 @@ function BaseAccountFunding({ app }: { app: App }) {
           <Kv k="Most this wallet may draw per day">
             <input type="text" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^0-9.]/g, ""))} disabled={!!step} style={{ width: "7em" }} />
           </Kv>
+          {cfg.chainId !== 8453 && (
+            <p className="fine">
+              On test networks Coinbase's popup doesn't sign, so this makes a real Coinbase smart wallet (Coinbase's own contract, the one behind a
+              Base Account) owned by your browser wallet, and you approve the daily limit with it. Everything after that runs through Coinbase's
+              real contracts, as on mainnet.
+            </p>
+          )}
           <div className="acts">
-            <Btn kind="ink" size="sm" disabled={!!step || !!app.busy || !(Number(limit) > 0)} onClick={connect}>
-              {step || "Connect in Coinbase"}
-            </Btn>
+            {cfg.chainId === 8453 ? (
+              <Btn kind="ink" size="sm" disabled={!!step || !!app.busy || !(Number(limit) > 0)} onClick={connect}>
+                {step || "Connect in Coinbase"}
+              </Btn>
+            ) : (
+              <Btn kind="ink" size="sm" disabled={!!step || !!app.busy || !(Number(limit) > 0)} onClick={connectTest}>
+                {step || "Create test Coinbase wallet"}
+              </Btn>
+            )}
             <Btn kind="ghost" size="sm" disabled={!!step} onClick={() => setForm(false)}>Cancel</Btn>
           </div>
         </div>
