@@ -7,6 +7,7 @@ import { decodeAuthorizeTransfer, explainRevert, fmt, json, opTypedData, short, 
 import * as chain from "./chain.js";
 import * as store from "./db.js";
 import { review, llmEnabled, type LlmReview } from "./llm.js";
+import * as funding from "./funding.js";
 import { readFileSync, existsSync } from "node:fs";
 
 const { dep } = chain;
@@ -182,8 +183,8 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
   emit(account, "op", { id });
   if (site) store.kvSet(`x402op:${id}`, json(site));
 
-  // ---- simulate
-  const sim = await chain.simulate(account, agentId, calls);
+  // ---- simulate (as if the wallet were first funded from the owner's Base Account, when it is short and has one)
+  const sim = await simulateWithFunding(account, agentId, calls, decoded);
   if (!sim.ok) return blocked(id, account, agentId, agent, decoded, sim.data, label);
 
   const effects = agent.limits.map((l, i) => (sim.outflows[i] > 0n ? `-${fmt(dep, l.token, sim.outflows[i])}` : "")).filter(Boolean);
@@ -221,10 +222,29 @@ export async function submit(input: SubmitInput): Promise<SubmitResult> {
   return execute(id, { account, agentId, calls, deadline, signature, needsCosign, verdict: needsCosign ? "cosign" : "allow", reasons, llm });
 }
 
+/** The dry run, funded from the owner's Base Account when the wallet is short and the owner set one up. */
+async function simulateWithFunding(account: Address, agentId: Hex, calls: Call[], decoded: Decoded[]) {
+  const pulls = await funding.plan(account, decoded);
+  return pulls.length ? chain.simulateFunded(account, agentId, calls, pulls) : chain.simulate(account, agentId, calls);
+}
+
 async function execute(
   id: string,
   p: { account: Address; agentId: Hex; calls: Call[]; deadline: bigint; signature: Hex; needsCosign: boolean; verdict: string; reasons: string[]; llm?: LlmReview | null },
 ): Promise<SubmitResult> {
+  // right before it runs, pull what the wallet is short from the owner's Base Account (only then: a held or refused
+  // payment moves nothing out of it)
+  try {
+    for (const pull of await funding.plan(p.account, decodeCalls(p.calls, p.account))) {
+      const tx = await chain.guardianFund(p.account, pull.permission, pull.value);
+      p.reasons = [...p.reasons, `funded ${fmt(dep, pull.token, pull.value)} from the owner's Base Account (tx ${short(tx)})`];
+    }
+  } catch (e) {
+    const why = explainRevert(dep, chain.revertData(e)).human;
+    store.updateOp(id, { status: "failed", verdict: p.verdict, error: `funding from the Base Account failed: ${why}` });
+    emit(p.account, "op", { id });
+    return { id, status: "failed", verdict: p.verdict, reasons: [...p.reasons, `funding from the Base Account failed: ${why}`] };
+  }
   const agent = await chain.readAgent(p.account, p.agentId);
   const guardianSig = p.needsCosign
     ? await chain.guardianCosign({ account: p.account, agentId: p.agentId, calls: p.calls, nonce: agent.nonce, deadline: p.deadline })
@@ -251,6 +271,13 @@ async function execute(
 async function blocked(id: string, account: Address, agentId: Hex, agent: chain.AgentView, decoded: Decoded[], data: Hex | undefined, label: string): Promise<SubmitResult> {
   const why = explainRevert(dep, data);
   const reasons = [`blocked on-chain: ${why.human}`];
+  if (why.name === "CallFailed") {
+    // the usual cause: the wallet doesn't hold what the payment moves (and no Base Account can cover it)
+    for (const [token, need] of funding.needs(decoded)) {
+      const have = await chain.tokenBalance(account, token as Address);
+      if (have < need) reasons.push(`the wallet holds ${fmt(dep, token, have)}, the payment needs ${fmt(dep, token, need)}`);
+    }
+  }
   store.updateOp(id, { status: "blocked", verdict: "blocked", reasons: json(reasons), error: why.name });
 
   // escalate to a pause when the blocked attempt looks like an attack, not a mistake
@@ -317,7 +344,7 @@ export async function decide(id: string, approve: boolean, ownerSig: Hex): Promi
   if (!agent.exists) throw new ClientError("this agent's permission was revoked; the operation can't run");
   if (agent.killed) throw new ClientError("all agents were killed; grant a new permission first");
   if (agent.paused) throw new ClientError("this agent is paused; resume it first, then approve");
-  const sim = await chain.simulate(account, op.agent_id as Hex, calls);
+  const sim = await simulateWithFunding(account, op.agent_id as Hex, calls, decodeCalls(calls, account));
   const needsCosign = sim.ok ? agent.limits.some((l, i) => sim.outflows[i] > l.cosignAbove) : false;
   return execute(id, {
     account, agentId: op.agent_id as Hex, calls, deadline: BigInt(op.deadline), signature: op.agent_sig as Hex,

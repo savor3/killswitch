@@ -14,6 +14,7 @@ import { bus, ClientError, decide, submit } from "./guardian.js";
 import { llmEnabled } from "./llm.js";
 import { startWatcher } from "./watcher.js";
 import { mountRemote } from "./remote.js";
+import * as funding from "./funding.js";
 
 const { dep } = chain;
 const app = new Hono();
@@ -82,7 +83,12 @@ app.get("/v1/config", (c) =>
 
 app.get("/v1/accounts", async (c) => {
   const owner = addr(c.req.query("owner") ?? "");
-  const list = await chain.pub.readContract({ address: dep.factory, abi: KillswitchFactoryAbi, functionName: "accountsOf", args: [owner] });
+  // the current factory, then earlier ones on this chain: wallets made before an upgrade keep working
+  const factories = [dep.factory, ...(dep.previousFactories ?? []).map((f) => f.address)];
+  const lists = await Promise.all(
+    factories.map((f) => chain.pub.readContract({ address: f, abi: KillswitchFactoryAbi, functionName: "accountsOf", args: [owner] }).catch(() => [] as readonly Address[])),
+  );
+  const list = lists.flat();
   for (const a of list) store.addAccount(a, owner);
   return send(c, { accounts: list });
 });
@@ -126,6 +132,15 @@ app.get("/v1/accounts/:account", async (c) => {
   store.addAccount(account, info.owner);
   const agents = await Promise.all(info.ids.map((id) => agentJson(account, id, info.epoch)));
   return send(c, { address: account, owner: info.owner, guardian: info.guardian, epoch: info.epoch, balances: await chain.balances(account), agents });
+});
+
+// Funding from the owner's Base Account: the spend permission it granted this wallet (signed, or already approved).
+app.get("/v1/accounts/:account/funding", async (c) => send(c, await funding.info(addr(c.req.param("account")))));
+app.post("/v1/accounts/:account/funding", async (c) => {
+  const account = addr(c.req.param("account"));
+  const body = await c.req.json().catch(() => ({}));
+  if (!body?.permission) throw new ClientError("permission is required");
+  return send(c, await funding.register(account, body.permission, body.signature));
 });
 
 app.get("/v1/accounts/:account/agents/:id", async (c) => {

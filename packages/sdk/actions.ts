@@ -89,7 +89,7 @@ export function walletActions(agent: KillswitchAgent, opts: RunOptions = {}) {
   return {
     status: () =>
       guard(async () => {
-        const [s, b] = await Promise.all([agent.status(), agent.balances()]);
+        const [s, b, f] = await Promise.all([agent.status(), agent.balances(), agent.funding()]);
         return str({
           agent: s.label,
           active: s.active,
@@ -99,6 +99,11 @@ export function walletActions(agent: KillswitchAgent, opts: RunOptions = {}) {
           allowed: s.rules.map((r: any) => r.name),
           caps: s.limits.map((l: any) => `${l.text} used this period (guardian co-signs single ops above ${Number(l.cosignAbove) / 10 ** l.decimals} ${l.symbol})`),
           balances: b,
+          ...(f.length
+            ? {
+                alsoAvailable: f.map((x) => `${x.available} ${x.token} more from the owner's Base Account (pulled automatically when a payment needs it)`),
+              }
+            : {}),
           networkFees: "Paid by the Killswitch relayer. This wallet needs no ETH for gas; the agent never pays fees.",
         });
       }),

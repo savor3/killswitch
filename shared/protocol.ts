@@ -10,6 +10,7 @@ import {
   type Hex,
 } from "viem";
 import { KillswitchAccountAbi } from "./abi.js";
+import { SpendPermissionManagerAbi } from "./spendPermission.js";
 
 export type Call = { target: Address; value: bigint; data: Hex };
 export type WireCall = { target: Address; value: string; data: Hex };
@@ -24,6 +25,8 @@ export type Deployment = {
   tokens: Record<string, TokenInfo>;
   /** ETH is represented as address(0) in spend limits */
   deployedAt: number;
+  /** Earlier factories on this chain: their wallets still work (with the features of their own contract version). */
+  previousFactories?: { address: Address; deployedAt: number }[];
 };
 
 export const ETH: TokenInfo = {
@@ -101,7 +104,8 @@ export function fmt(dep: Deployment, token: string, amount: bigint): string {
 export function explainRevert(dep: Deployment, data: Hex | undefined): { name: string; human: string; args?: readonly unknown[] } {
   if (!data || data === "0x") return { name: "Unknown", human: "transaction reverted" };
   try {
-    const err = decodeErrorResult({ abi: KillswitchAccountAbi, data });
+    // the wallet's own errors, or Coinbase's spend permission manager's when funding from a Base Account fails
+    const err = decodeErrorResult({ abi: [...KillswitchAccountAbi, ...SpendPermissionManagerAbi.filter((x) => x.type === "error")], data });
     const a = (err.args ?? []) as readonly any[];
     const f = (t: string, v: bigint) => fmt(dep, t, v);
     const human: Record<string, () => string> = {
@@ -122,6 +126,12 @@ export function explainRevert(dep: Deployment, data: Hex | undefined): { name: s
       Reentrancy: () => "re-entrancy blocked",
       AuthorizationWindow: () => "x402 payment window must end within the next hour",
       AgentOnly: () => "x402 payments can only be approved inside an agent operation",
+      FundingNotAllowed: () => "this wallet may not be funded from that account (the owner hasn't named it as the funding source)",
+      FundingShort: () => `funding from the Base Account brought ${a[0]} instead of ${a[1]}`,
+      ExceededSpendPermission: () => "not enough left in the Coinbase spend permission this period: the Base Account's own limit is used up",
+      UnauthorizedSpendPermission: () => "the Coinbase spend permission is not approved, or was revoked in the Base Account",
+      BeforeSpendPermissionStart: () => "the Coinbase spend permission hasn't started yet",
+      AfterSpendPermissionEnd: () => "the Coinbase spend permission has ended",
     };
     return { name: err.errorName, args: a, human: human[err.errorName]?.() ?? err.errorName };
   } catch {

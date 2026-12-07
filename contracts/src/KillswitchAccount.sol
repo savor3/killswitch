@@ -12,6 +12,24 @@ interface IEIP3009Token {
     function version() external view returns (string memory);
 }
 
+/// @dev Coinbase's Spend Permission Manager: a Base Account (Coinbase smart wallet) lets a spender take up to an
+///      allowance of one token per period. Same address on Base, Base Sepolia and the other networks it is on.
+interface ISpendPermissionManager {
+    struct SpendPermission {
+        address account; // the Base Account the tokens come from
+        address spender; // who may take them: here, this wallet
+        address token;
+        uint160 allowance; // per period
+        uint48 period; // seconds
+        uint48 start;
+        uint48 end;
+        uint256 salt;
+        bytes extraData;
+    }
+
+    function spend(SpendPermission calldata spendPermission, uint160 value) external;
+}
+
 /// @title KillswitchAccount
 /// @notice A non-custodial smart wallet. The owner keeps full control; AI agents get
 ///         narrow, capped, expiring permissions enforced by this contract. A guardian
@@ -78,6 +96,8 @@ contract KillswitchAccount is EIP712 {
     uint256 public constant MAX_AUTHORIZATION_TTL = 1 hours;
     uint256 public constant MAX_LIMITS = 8;
     uint256 public constant MAX_RULES = 16;
+    /// @notice Coinbase's Spend Permission Manager (canonical address), through which a Base Account funds this wallet.
+    address public constant SPEND_PERMISSION_MANAGER = 0xf85210B21cC50302F477BA56686d2019dC9b67Ad;
 
     // ------------------------------------------------------------------ storage
     address public owner;
@@ -91,6 +111,8 @@ contract KillswitchAccount is EIP712 {
     mapping(bytes32 => mapping(address => Window)) internal _windows;
     bytes32[] internal _agentIds;
     mapping(bytes32 => Authorization) internal _authorizations; // EIP-3009 digest => who approved it
+    /// @notice Per token, the owner's Base Account this wallet may be funded from (zero: none). Set by the owner only.
+    mapping(address => address) public fundingSource;
 
     bool private _locked;
 
@@ -103,6 +125,8 @@ contract KillswitchAccount is EIP712 {
     event GuardianChanged(address guardian);
     event AgentExecuted(bytes32 indexed agentId, uint64 nonce, address submitter, bool cosigned, uint256[] outflows);
     event OwnerExecuted(uint256 calls);
+    event FundingSourceSet(address indexed token, address source);
+    event Funded(address indexed token, address indexed source, uint256 value, address by);
     event TransferAuthorized(
         bytes32 indexed agentId, address indexed token, address indexed to, uint256 value, uint256 validBefore, bytes32 nonce, bytes32 digest
     );
@@ -133,6 +157,8 @@ contract KillswitchAccount is EIP712 {
     error AuthorizationWindow();
     error AgentOnly();
     error TokenDomainMismatch(address token);
+    error FundingNotAllowed();
+    error FundingShort(uint256 received, uint256 expected);
 
     modifier onlyOwner() {
         if (msg.sender != owner) revert NotOwner();
@@ -183,6 +209,9 @@ contract KillswitchAccount is EIP712 {
         for (uint256 i; i < rules.length; ++i) {
             CallRule calldata r = rules[i];
             if (r.target == address(this)) revert SelfCallForbidden();
+            // an agent may not pull from the Base Account itself: money pulled in within its own op would offset what
+            // it sends out, and the cap (measured by balance change) would not see that spending. Only fund() pulls.
+            if (r.target == SPEND_PERMISSION_MANAGER) revert CallNotAllowed(r.target, r.selector);
             // any token-moving selector must be on a token that is capped
             if (r.selector == TRANSFER || r.selector == APPROVE || r.selector == TRANSFER_FROM) {
                 if (_limitIndex(agentId, r.target) == type(uint256).max) revert UncappedTokenRule(r.target);
@@ -235,6 +264,40 @@ contract KillswitchAccount is EIP712 {
     function setGuardian(address guardian_) external onlyOwner {
         guardian = guardian_;
         emit GuardianChanged(guardian_);
+    }
+
+    // ================================================================== funding from a Base Account
+    /// @notice Name the owner's Base Account (Coinbase smart wallet) this wallet may be funded from in `token`, or
+    ///         zero to stop. The Base Account must also grant this wallet a spend permission (Coinbase's popup):
+    ///         both sides agree, and Coinbase's contract enforces that permission's allowance per period.
+    function setFundingSource(address token, address source) external onlyOwner {
+        fundingSource[token] = source;
+        emit FundingSourceSet(token, source);
+    }
+
+    /// @notice Pull `value` of a token from the owner's Base Account into this wallet, through its spend permission.
+    ///         The owner, or the guardian right before an agent's payment runs (so the money stays in the Base
+    ///         Account until it is needed). It only ever moves the owner's money from the owner's named Base Account
+    ///         into the owner's own wallet, within the allowance the Base Account granted: it spends nothing, and
+    ///         the agents' caps count what then leaves this wallet, exactly as before.
+    function fund(ISpendPermissionManager.SpendPermission calldata p, uint160 value) external nonReentrant {
+        if (msg.sender != owner && msg.sender != guardian) revert NotOwnerOrGuardian();
+        _fund(p, value);
+    }
+
+    /// @notice Dry run of an agent op as if this wallet were first funded through the given spend permissions, for
+    ///         the guardian to check a payment before any money moves. Always reverts; state is never kept.
+    function simulateFunded(
+        bytes32 agentId,
+        Call[] calldata calls,
+        ISpendPermissionManager.SpendPermission[] calldata permissions,
+        uint160[] calldata values
+    ) external nonReentrant {
+        if (permissions.length != values.length) revert FundingNotAllowed();
+        for (uint256 i; i < permissions.length; ++i) _fund(permissions[i], values[i]);
+        _checkAgent(_agents[agentId]);
+        (uint256[] memory outflows,) = _run(agentId, calls);
+        revert SimulationResult(outflows);
     }
 
     // ================================================================== agents
@@ -455,6 +518,18 @@ contract KillswitchAccount is EIP712 {
         Agent storage a = _agents[agentId];
         _authorizations[digest] = Authorization({agentId: agentId, sessionKey: a.sessionKey, epoch: a.epoch});
         emit TransferAuthorized(agentId, token, to, v, validBefore, nonce, digest);
+    }
+
+    function _fund(ISpendPermissionManager.SpendPermission calldata p, uint160 value) internal {
+        // only the owner's named Base Account, only into this wallet, only in an ERC-20 (not the native-token marker)
+        if (p.spender != address(this) || p.account == address(0) || fundingSource[p.token] != p.account || p.token.code.length == 0) {
+            revert FundingNotAllowed();
+        }
+        uint256 before = IERC20(p.token).balanceOf(address(this));
+        ISpendPermissionManager(SPEND_PERMISSION_MANAGER).spend(p, value);
+        uint256 received = IERC20(p.token).balanceOf(address(this)) - before;
+        if (received != value) revert FundingShort(received, value);
+        emit Funded(p.token, p.account, value, msg.sender);
     }
 
     function _revertCosign(bytes32 agentId, uint256[] memory outflows) internal view {

@@ -91,13 +91,14 @@ export function killswitchFunctions(config: KillswitchConfig): GameFunction<any>
 async function environment(config: KillswitchConfig) {
   const agent = createKillswitchAgent({ relayUrl: config.relayUrl, account: config.account, agentId: config.agentId, sessionKey: config.sessionKey });
   try {
-    const [s, balances] = await Promise.all([agent.status(), agent.balances()]);
+    const [s, balances, funding] = await Promise.all([agent.status(), agent.balances(), agent.funding()]);
     return {
       killswitch_wallet: config.account,
       agent_state: s.killed ? "stopped" : s.paused ? "paused: do not use the wallet" : s.active ? "active" : "not active",
       allowed: s.rules.map((r: any) => r.name),
       spending_left_this_period: s.limits.map((l: any) => l.text),
       balances,
+      ...(funding.length ? { also_available: funding.map((f) => `${f.available} ${f.token} from the owner's Base Account, pulled when a payment needs it`) } : {}),
       rules: "The wallet owner's limits are enforced on-chain. Payments over a cap are refused; new recipients may be held for the owner.",
     };
   } catch (e) {

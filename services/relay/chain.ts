@@ -12,6 +12,7 @@ import {
 import { privateKeyToAccount } from "viem/accounts";
 import { KillswitchAccountAbi, MockERC20Abi } from "../../shared/abi.js";
 import { ANVIL_KEYS, ETH, opTypedData, type Call, type Deployment } from "../../shared/protocol.js";
+import { SPEND_PERMISSION_MANAGER, SpendPermissionManagerAbi, type SpendPermission } from "../../shared/spendPermission.js";
 
 export const dep: Deployment = JSON.parse(readFileSync(process.env.KS_DEPLOYMENT ?? "deployments/current.json", "utf8"));
 const rpc = process.env.KS_RPC ?? dep.rpc;
@@ -134,6 +135,45 @@ export async function simulate(account: Address, agentId: Hex, calls: Call[]): P
   }
 }
 
+/** The same dry run, as if the wallet were first funded from the owner's Base Account through these permissions. */
+export async function simulateFunded(
+  account: Address, agentId: Hex, calls: Call[], funding: { permission: SpendPermission; value: bigint }[],
+): Promise<{ ok: true; outflows: bigint[] } | { ok: false; data?: Hex }> {
+  try {
+    await pub.simulateContract({
+      address: account, abi: KillswitchAccountAbi, functionName: "simulateFunded", account: relayer.account,
+      args: [agentId, calls, funding.map((f) => f.permission), funding.map((f) => f.value)],
+    });
+    return { ok: false, data: undefined };
+  } catch (e) {
+    if (e instanceof BaseError) {
+      const r = e.walk((x) => x instanceof ContractFunctionRevertedError) as ContractFunctionRevertedError | null;
+      if (r?.data?.errorName === "SimulationResult") return { ok: true, outflows: [...(r.data.args![0] as readonly bigint[])] };
+    }
+    return { ok: false, data: revertData(e) };
+  }
+}
+
+/** The Base Account a wallet may be funded from in a token, or null (none named, or a wallet from before funding). */
+export async function fundingSource(account: Address, token: Address): Promise<Address | null> {
+  try {
+    const src = await pub.readContract({ address: account, abi: KillswitchAccountAbi, functionName: "fundingSource", args: [token] });
+    return /^0x0{40}$/i.test(src) ? null : src;
+  } catch {
+    return null;
+  }
+}
+
+/** What a spend permission still allows this period (0 when not approved, revoked or out of its dates). */
+export async function permissionLeft(p: SpendPermission): Promise<bigint> {
+  const valid = await pub.readContract({ address: SPEND_PERMISSION_MANAGER, abi: SpendPermissionManagerAbi, functionName: "isValid", args: [p] }).catch(() => false);
+  if (!valid) return 0n;
+  const now = Math.floor(Date.now() / 1000);
+  if (now < p.start || now >= p.end) return 0n;
+  const cur = await pub.readContract({ address: SPEND_PERMISSION_MANAGER, abi: SpendPermissionManagerAbi, functionName: "getCurrentPeriod", args: [p] });
+  return p.allowance > cur.spend ? p.allowance - cur.spend : 0n;
+}
+
 export async function guardianCosign(p: { account: Address; agentId: Hex; calls: Call[]; nonce: bigint; deadline: bigint }): Promise<Hex> {
   return guardianAccount.signTypedData(opTypedData({ chainId: dep.chainId, ...p }));
 }
@@ -164,6 +204,28 @@ export function sendGas(to: Address, value: bigint) {
   return serial(async () => {
     const hash = await relayer.sendTransaction({ to, value });
     await pub.waitForTransactionReceipt({ hash });
+    return hash;
+  });
+}
+
+/** Pull `value` from the owner's Base Account into the wallet, right before an agent's payment runs. */
+export function guardianFund(account: Address, permission: SpendPermission, value: bigint) {
+  return serial(async () => {
+    const hash = await guardianWallet.writeContract({ address: account, abi: KillswitchAccountAbi, functionName: "fund", args: [permission, value] });
+    const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Error("funding from the Base Account reverted");
+    return hash;
+  });
+}
+
+/** A signed spend permission the Base Account hasn't approved on-chain yet: anyone may submit it; the relayer does. */
+export function approvePermission(permission: SpendPermission, signature: Hex) {
+  return serial(async () => {
+    const hash = await relayer.writeContract({
+      address: SPEND_PERMISSION_MANAGER, abi: SpendPermissionManagerAbi, functionName: "approveWithSignature", args: [permission, signature],
+    });
+    const receipt = await pub.waitForTransactionReceipt({ hash });
+    if (receipt.status !== "success") throw new Error("approving the spend permission reverted");
     return hash;
   });
 }

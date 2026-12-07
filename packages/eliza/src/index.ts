@@ -146,6 +146,7 @@ export const walletProvider: Provider = {
         `Killswitch wallet: ${state}. Allowed: ${s.allowed.join(", ") || "nothing"}.`,
         `Caps: ${s.caps.join("; ")}.`,
         `Balances: ${Object.entries(s.balances).map(([k, v]) => `${v} ${k}`).join(", ")}.`,
+        ...(s.alsoAvailable?.length ? [`Also available: ${s.alsoAvailable.join("; ")}.`] : []),
         "Payments over a cap are refused on-chain; unusual ones wait for the owner.",
       ].join(" ");
       return { text, values: { killswitchActive: !!s.active }, data: { killswitch: s } };
