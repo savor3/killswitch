@@ -662,11 +662,18 @@ function BaseAccountFunding({ app }: { app: App }) {
       const accounts = (await provider.request({ method: "eth_requestAccounts" })) as Address[];
       const baseAccount = accounts[0];
       if (!baseAccount) throw new Error("Coinbase didn't share a Base Account");
-      setStep("Naming it on your wallet (sign in your wallet)…");
-      const named = await app.ownerTx(`Naming Base Account ${short(baseAccount)} as funding source`, app.account, KillswitchAccountAbi, "setFundingSource", [t.address, baseAccount], {
-        text: "Base Account named. Now approve the daily limit in Coinbase.",
-      });
-      if (!named) return;
+      // name it on the wallet (owner signature), unless it already is
+      const pub = createPublicClient({ chain: chainOf(cfg), transport: http(cfg.rpc) });
+      const current = await pub.readContract({ address: app.account, abi: KillswitchAccountAbi, functionName: "fundingSource", args: [t.address] });
+      if (current.toLowerCase() !== baseAccount.toLowerCase()) {
+        setStep("Naming it on your wallet (sign in your wallet)…");
+        const named = await app.ownerTx(`Naming Base Account ${short(baseAccount)} as funding source`, app.account, KillswitchAccountAbi, "setFundingSource", [t.address, baseAccount], {
+          text: "Base Account named. Now approve the daily limit in Coinbase.",
+        });
+        if (!named) return;
+      }
+      // Coinbase's popup signs for the chain it is on: put it on this network first
+      await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${cfg.chainId.toString(16)}` }] }).catch(() => {});
       setStep("Approve the daily limit in Coinbase…");
       const sp = await requestSpendPermission({
         provider, account: baseAccount, spender: app.account, token: t.address, chainId: cfg.chainId,
@@ -678,7 +685,8 @@ function BaseAccountFunding({ app }: { app: App }) {
       setForm(false);
       await load();
     } catch (e: any) {
-      const msg = e?.shortMessage ?? e?.message ?? "Could not connect the Base Account";
+      let msg = e?.shortMessage ?? e?.message ?? "Could not connect the Base Account";
+      if (/not supported/i.test(msg)) msg = `Coinbase's Base Account doesn't sign spend permissions on ${chainOf(cfg).name} yet (${msg})`;
       toasts.show({ tone: /reject|denied|cancel/i.test(msg) ? "off" : "bad", text: msg });
     } finally {
       setStep("");
