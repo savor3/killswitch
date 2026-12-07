@@ -1,7 +1,8 @@
 // The four pages and the first run. Home leads with where things stand and what needs you; Agents and Activity
 // are lists you open into the detail drawer; Settings is grouped rows.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { createPublicClient, http, parseUnits, type Address } from "viem";
+import { createPublicClient, getAddress, http, keccak256, parseUnits, toHex, type Address, type Hex } from "viem";
+import { SPEND_PERMISSION_MANAGER } from "../../../shared/spendPermission";
 import { KillswitchAccountAbi, MockERC20Abi } from "../../../shared/abi";
 import type { App } from "./App";
 import { Aurora } from "./aurora";
@@ -623,6 +624,19 @@ function Connections({ app }: { app: App }) {
   );
 }
 
+/** Coinbase's SpendPermission EIP-712 struct, field for field (its SpendPermissionManager's domain and types). */
+const SPEND_PERMISSION_FIELDS = [
+  { name: "account", type: "address" },
+  { name: "spender", type: "address" },
+  { name: "token", type: "address" },
+  { name: "allowance", type: "uint160" },
+  { name: "period", type: "uint48" },
+  { name: "start", type: "uint48" },
+  { name: "end", type: "uint48" },
+  { name: "salt", type: "uint256" },
+  { name: "extraData", type: "bytes" },
+];
+
 type Funding = {
   token: string; address: Address; baseAccount: Address; active: boolean;
   balance: string; leftThisPeriod: string; available: string; allowance: string; periodSeconds: number; ends: number;
@@ -657,36 +671,61 @@ function BaseAccountFunding({ app }: { app: App }) {
     try {
       setStep("Opening Coinbase…");
       const { createBaseAccountSDK } = await import("@base-org/account");
-      const { requestSpendPermission } = await import("@base-org/account/spend-permission");
       const provider = createBaseAccountSDK({ appName: "Killswitch", appChainIds: [cfg.chainId], appLogoUrl: `${location.origin}/icon-192.png` }).getProvider();
-      const accounts = (await provider.request({ method: "eth_requestAccounts" })) as Address[];
-      const baseAccount = accounts[0];
-      if (!baseAccount) throw new Error("Coinbase didn't share a Base Account");
+      // Ask for the permission the way Coinbase's own subscribe() does, which works on Base Sepolia too: no separate
+      // sign-in first (a remembered session sits on Base mainnet and refuses other chains), just wallet_sign with the
+      // permission for this network; Coinbase's popup signs in and fills in the Base Account itself.
+      await provider.disconnect().catch(() => {});
+      setStep("Sign in and approve the daily limit in Coinbase…");
+      const now = Math.floor(Date.now() / 1000);
+      const message = {
+        account: "0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", // Coinbase puts the Base Account here
+        spender: getAddress(app.account),
+        token: getAddress(t.address),
+        allowance: parseUnits(limit || "0", t.decimals).toString(),
+        period: 86400,
+        start: now,
+        end: 281474976710655, // no end date; the owner stops it here or in Coinbase
+        salt: BigInt(keccak256(toHex(`${app.account}-${now}`))).toString(),
+        extraData: "0x",
+      };
+      const result = (await provider.request({
+        method: "wallet_sign",
+        params: [{
+          version: "1.0",
+          request: {
+            type: "0x01", // EIP-712 typed data
+            data: {
+              domain: { name: "Spend Permission Manager", version: "1", chainId: cfg.chainId, verifyingContract: SPEND_PERMISSION_MANAGER },
+              types: { SpendPermission: SPEND_PERMISSION_FIELDS },
+              primaryType: "SpendPermission",
+              message,
+            },
+          },
+          mutableData: { fields: ["message.account"] },
+        }],
+      })) as { signature: Hex; signedData: { message: typeof message } };
+      if (!result?.signature || !result?.signedData?.message) throw new Error("Coinbase didn't return a signed permission");
+      const permission = result.signedData.message;
+      const baseAccount = getAddress(permission.account);
+
       // name it on the wallet (owner signature), unless it already is
       const pub = createPublicClient({ chain: chainOf(cfg), transport: http(cfg.rpc) });
       const current = await pub.readContract({ address: app.account, abi: KillswitchAccountAbi, functionName: "fundingSource", args: [t.address] });
       if (current.toLowerCase() !== baseAccount.toLowerCase()) {
         setStep("Naming it on your wallet (sign in your wallet)…");
         const named = await app.ownerTx(`Naming Base Account ${short(baseAccount)} as funding source`, app.account, KillswitchAccountAbi, "setFundingSource", [t.address, baseAccount], {
-          text: "Base Account named. Now approve the daily limit in Coinbase.",
+          text: "Base Account named.",
         });
         if (!named) return;
       }
-      // Coinbase's popup signs for the chain it is on: put it on this network first
-      await provider.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${cfg.chainId.toString(16)}` }] }).catch(() => {});
-      setStep("Approve the daily limit in Coinbase…");
-      const sp = await requestSpendPermission({
-        provider, account: baseAccount, spender: app.account, token: t.address, chainId: cfg.chainId,
-        allowance: parseUnits(limit || "0", t.decimals), periodInDays: 1,
-      });
       setStep("Saving…");
-      await api(`/v1/accounts/${app.account}/funding`, { method: "POST", body: JSON.stringify({ permission: sp.permission, signature: sp.signature }) });
+      await api(`/v1/accounts/${app.account}/funding`, { method: "POST", body: JSON.stringify({ permission, signature: result.signature }) });
       toasts.show({ tone: "ok", title: "Base Account connected", text: `This wallet can now draw up to ${limit} ${t.symbol} a day from ${short(baseAccount)}, only when an agent's payment needs it.` });
       setForm(false);
       await load();
     } catch (e: any) {
-      let msg = e?.shortMessage ?? e?.message ?? "Could not connect the Base Account";
-      if (/not supported/i.test(msg)) msg = `Coinbase's Base Account doesn't sign spend permissions on ${chainOf(cfg).name} yet (${msg})`;
+      const msg = e?.shortMessage ?? e?.message ?? "Could not connect the Base Account";
       toasts.show({ tone: /reject|denied|cancel/i.test(msg) ? "off" : "bad", text: msg });
     } finally {
       setStep("");
