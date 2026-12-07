@@ -1,0 +1,16 @@
+{
+  "name": "killswitch-token",
+  "private": true,
+  "description": "$KILL: a LayerZero OFT (one token across chains). Separate from the wallet contracts.",
+  "devDependencies": {
+    "@layerzerolabs/lz-evm-messagelib-v2": "^3.0.168",
+    "@layerzerolabs/lz-evm-protocol-v2": "^3.0.168",
+    "@layerzerolabs/lz-evm-v1-0.7": "^3.0.168",
+    "@layerzerolabs/oapp-evm": "^0.4.1",
+    "@layerzerolabs/oft-evm": "^4.0.1",
+    "@layerzerolabs/test-devtools-evm-foundry": "^8.0.1",
+    "@openzeppelin/contracts": "^5.6.1",
+    "@openzeppelin/contracts-upgradeable": "^5.6.1",
+    "solidity-bytes-utils": "^0.8.4"
+  }
+}

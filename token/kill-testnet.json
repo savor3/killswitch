@@ -1,0 +1,12 @@
+{
+  "name": "Killswitch",
+  "symbol": "KILL",
+  "decimals": 18,
+  "supply": "1000000000000000000000000000",
+  "owner": "0xB9E7f9538DAf2bb9fB0F8D1EE7a33F64986833A9",
+  "home": "0xd0a522b7b556c7a47dbec2487abbfc6571db6475",
+  "away": "0x09c233b545889cf0ad934273ab4315644af45b17",
+  "homeChain": "base-sepolia",
+  "awayChain": "ethereum-sepolia",
+  "deployedAt": "2026-12-07T08:18:14.106Z"
+}
