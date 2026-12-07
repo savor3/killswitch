@@ -1,6 +1,8 @@
 // The four pages and the first run. Home leads with where things stand and what needs you; Agents and Activity
 // are lists you open into the detail drawer; Settings is grouped rows.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { createPublicClient, http, parseUnits, type Address } from "viem";
+import { KillswitchAccountAbi, MockERC20Abi } from "../../../shared/abi";
 import type { App } from "./App";
 import { Aurora } from "./aurora";
 import { Logo } from "./brand";
@@ -532,6 +534,12 @@ export function SettingsPage({ app }: { app: App }) {
         <Connections app={app} />
       </Set>
       <Set
+        title="Coinbase Base Account"
+        text="Keep your money in your Coinbase Base Account and let this wallet draw on it only when an agent's payment needs it, up to a daily limit you set in Coinbase. Agents' own limits still apply; held or refused payments take nothing. Stop it here or in Coinbase at any time."
+      >
+        <BaseAccountFunding app={app} />
+      </Set>
+      <Set
         title="Paid sites (x402)"
         text="Sites and APIs your agents have paid per request, and the wallet each one is paid at. If a site suddenly asks to be paid somewhere else, the guardian stops the payment and pauses the agent. Forget a site only if you know it really moved."
       >
@@ -611,6 +619,138 @@ function Connections({ app }: { app: App }) {
           </Btn>
         </Kv>
       ))}
+    </div>
+  );
+}
+
+type Funding = {
+  token: string; address: Address; baseAccount: Address; active: boolean;
+  balance: string; leftThisPeriod: string; available: string; allowance: string; periodSeconds: number; ends: number;
+};
+
+/** Funding from the owner's Coinbase Base Account: connect it (Coinbase's popup), set a daily limit, see it, stop it. */
+function BaseAccountFunding({ app }: { app: App }) {
+  const { cfg } = app;
+  const [list, setList] = useState<Funding[] | null>(null);
+  const [supported, setSupported] = useState<boolean | null>(null);
+  const [form, setForm] = useState(false);
+  const [token, setToken] = useState("USDC");
+  const [limit, setLimit] = useState("50");
+  const [step, setStep] = useState("");
+  const tokens = Object.entries(cfg.tokens).filter(([k]) => k === "USDC" || k === "CUSDC");
+  const load = async () => {
+    const pub = createPublicClient({ chain: chainOf(cfg), transport: http(cfg.rpc) });
+    // wallets made before funding have no fundingSource: they can't use it, a new wallet can
+    const ok = await pub
+      .readContract({ address: app.account, abi: KillswitchAccountAbi, functionName: "fundingSource", args: [cfg.tokens.USDC.address] })
+      .then(() => true, () => false);
+    setSupported(ok);
+    const r = await api<{ funding: Funding[] }>(`/v1/accounts/${app.account}/funding`).catch(() => ({ funding: [] }));
+    setList(r.funding);
+  };
+  useEffect(() => {
+    load();
+  }, [app.account]);
+
+  const connect = async () => {
+    const t = cfg.tokens[token];
+    try {
+      setStep("Opening Coinbase…");
+      const { createBaseAccountSDK } = await import("@base-org/account");
+      const { requestSpendPermission } = await import("@base-org/account/spend-permission");
+      const provider = createBaseAccountSDK({ appName: "Killswitch", appChainIds: [cfg.chainId], appLogoUrl: `${location.origin}/icon-192.png` }).getProvider();
+      const accounts = (await provider.request({ method: "eth_requestAccounts" })) as Address[];
+      const baseAccount = accounts[0];
+      if (!baseAccount) throw new Error("Coinbase didn't share a Base Account");
+      setStep("Naming it on your wallet (sign in your wallet)…");
+      const named = await app.ownerTx(`Naming Base Account ${short(baseAccount)} as funding source`, app.account, KillswitchAccountAbi, "setFundingSource", [t.address, baseAccount], {
+        text: "Base Account named. Now approve the daily limit in Coinbase.",
+      });
+      if (!named) return;
+      setStep("Approve the daily limit in Coinbase…");
+      const sp = await requestSpendPermission({
+        provider, account: baseAccount, spender: app.account, token: t.address, chainId: cfg.chainId,
+        allowance: parseUnits(limit || "0", t.decimals), periodInDays: 1,
+      });
+      setStep("Saving…");
+      await api(`/v1/accounts/${app.account}/funding`, { method: "POST", body: JSON.stringify({ permission: sp.permission, signature: sp.signature }) });
+      toasts.show({ tone: "ok", title: "Base Account connected", text: `This wallet can now draw up to ${limit} ${t.symbol} a day from ${short(baseAccount)}, only when an agent's payment needs it.` });
+      setForm(false);
+      await load();
+    } catch (e: any) {
+      const msg = e?.shortMessage ?? e?.message ?? "Could not connect the Base Account";
+      toasts.show({ tone: /reject|denied|cancel/i.test(msg) ? "off" : "bad", text: msg });
+    } finally {
+      setStep("");
+    }
+  };
+  const stop = (f: Funding) =>
+    app.ownerTx(`Stopping funding from ${short(f.baseAccount)}`, app.account, KillswitchAccountAbi, "setFundingSource", [f.address, "0x0000000000000000000000000000000000000000"], {
+      text: `This wallet no longer draws on ${short(f.baseAccount)}. To remove the permission in Coinbase too, revoke it at keys.coinbase.com.`,
+    }).then(load);
+  const topUp = (f: Funding) =>
+    app.ownerTx(`Adding 100 test ${f.token} to your Base Account`, f.address, MockERC20Abi, "mint", [f.baseAccount, parseUnits("100", cfg.tokens.USDC.decimals)], {
+      text: "100 test USDC added to your Base Account.",
+    }).then(load);
+
+  if (list === null || supported === null) return <p className="fine">Loading…</p>;
+  if (!supported)
+    return (
+      <Empty
+        title="This wallet predates Base Account funding"
+        text="Wallets created from now on can draw on a Coinbase Base Account. Create another wallet (above) to use it; this one keeps working as it is."
+      />
+    );
+  return (
+    <div>
+      {list.length > 0 && (
+        <div className="group kvs">
+          {list.map((f) => (
+            <Kv key={f.token} k={`${f.token} · Base Account ${short(f.baseAccount)}`}>
+              <span>
+                {f.active
+                  ? `${f.balance} there · ${f.leftThisPeriod} of ${f.allowance} left today`
+                  : "stopped"}
+              </span>
+              {f.active && cfg.chainId !== 8453 && f.token === "USDC" && (
+                <Btn kind="ghost" size="sm" disabled={!!app.busy} onClick={() => topUp(f)}>Add test USDC</Btn>
+              )}
+              {f.active && (
+                <Btn kind="ghost" size="sm" disabled={!!app.busy} onClick={() => stop(f)}>Stop</Btn>
+              )}
+            </Kv>
+          ))}
+        </div>
+      )}
+      {!list.length && !form && (
+        <Empty title="No Base Account connected" text="Connect your Coinbase Base Account to keep your money there until a payment needs it." />
+      )}
+      {form ? (
+        <div className="group kvs">
+          <Kv k="Token">
+            <select value={token} onChange={(e) => setToken(e.target.value)} disabled={!!step}>
+              {tokens.map(([k, t]) => (
+                <option key={k} value={k}>{t.symbol}</option>
+              ))}
+            </select>
+          </Kv>
+          <Kv k="Most this wallet may draw per day">
+            <input type="text" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value.replace(/[^0-9.]/g, ""))} disabled={!!step} style={{ width: "7em" }} />
+          </Kv>
+          <div className="acts">
+            <Btn kind="ink" size="sm" disabled={!!step || !!app.busy || !(Number(limit) > 0)} onClick={connect}>
+              {step || "Connect in Coinbase"}
+            </Btn>
+            <Btn kind="ghost" size="sm" disabled={!!step} onClick={() => setForm(false)}>Cancel</Btn>
+          </div>
+        </div>
+      ) : (
+        <div className="acts">
+          <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={() => setForm(true)}>
+            <Icon name="plus" size={13} /> Connect Base Account
+          </Btn>
+        </div>
+      )}
     </div>
   );
 }

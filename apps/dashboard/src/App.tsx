@@ -47,6 +47,8 @@ export type App = {
   decide: (op: Op, approve: boolean) => Promise<boolean>;
   agentTx: (fn: "pause" | "unpause" | "revoke", a: Agent) => Promise<boolean>;
   faucet: () => Promise<boolean>;
+  /** Any owner transaction, signed in the owner's wallet, with the usual progress and outcome toasts. */
+  ownerTx: (label: string, address: Address, abi: any, functionName: string, args: unknown[], done?: { title?: string; text?: string }) => Promise<boolean>;
   createAccount: () => Promise<void>;
   setAccount: (a: Address) => void;
   setTheme: (t: Theme) => void;
@@ -367,6 +369,8 @@ export function App() {
       go("home");
     }
   }
+  const ownerTx = (label: string, address: Address, abi: any, functionName: string, args: unknown[], done?: { title?: string; text?: string }) =>
+    tx(label, () => write(address, abi, functionName, args), done);
   const faucet = () => tx("Adding 1,000 test USDC", () => write(cfg!.tokens.USDC.address, MockERC20Abi, "mint", [account, parseUnits("1000", 6)]), { text: "1,000 test USDC added." });
   const agentTx = (fn: "pause" | "unpause" | "revoke", a: Agent) =>
     tx(`${fn === "pause" ? "Pausing" : fn === "unpause" ? "Resuming" : "Removing"} ${a.label}`, () => write(account!, KillswitchAccountAbi, fn, [a.id]), {
@@ -523,7 +527,7 @@ export function App() {
     const app: App | null = info && account
       ? {
           cfg, owner, info, ops, prices, busy, held, pend, account, accounts, alerts, theme, notify,
-          go, ask: setSheet, open: setPanel, decide, agentTx, faucet, createAccount, setAccount, setTheme, setNotify, disconnect, guardianPaused,
+          go, ask: setSheet, open: setPanel, decide, agentTx, faucet, ownerTx, createAccount, setAccount, setTheme, setNotify, disconnect, guardianPaused,
         }
       : null;
 

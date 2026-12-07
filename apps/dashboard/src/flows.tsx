@@ -285,7 +285,7 @@ const CONNECT_GROUPS: { id: ConnectGroup; label: string; pick: string; apps: { i
   { id: "web", label: "Web chat", pick: "Chat app", apps: [{ id: "claudeai", label: "claude.ai" }, { id: "chatgpt", label: "ChatGPT" }] },
   {
     id: "frameworks", label: "Frameworks", pick: "Framework",
-    apps: [{ id: "agentkit", label: "Coinbase AgentKit" }, { id: "eliza", label: "ElizaOS" }, { id: "game", label: "Virtuals GAME" }],
+    apps: [{ id: "agentkit", label: "Coinbase AgentKit" }, { id: "eliza", label: "ElizaOS" }, { id: null, label: "Virtuals GAME (soon)" } /* ready: id "game", once killswitch-game is on npm */],
   },
   { id: "sdk", label: "SDK", pick: "", apps: [{ id: "sdk", label: "Killswitch SDK" }] },
 ];
