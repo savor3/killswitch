@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { AnchorProvider, BN, Program, utils } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { KILLSWITCH_SOLANA_IDL, vaultPda, walletPda } from "../../../../shared/solana";
+import { KILLSWITCH_SOLANA_IDL, swapRulesPda, vaultPda, walletPda } from "../../../../shared/solana";
 import { Aurora } from "../aurora";
 import { Logo } from "../brand";
 import { Btn, Identicon, Px, Sq, St, Toasts, Tween, toasts, useDismiss } from "../kit";
@@ -18,7 +18,7 @@ import { Icon, usd } from "../ui";
 import { ActivityPage, AgentsPage, Flows, HomePage, SettingsPage, switchToBase } from "./views";
 import {
   SOL_EXPLORER, idHex, shortSol, toRaw, units, type Created, type GrantForm, type Page, type Panel, type Pend, type Sheet,
-  type ConnectReq, type SolAgent, type SolApp, type SolCfg, type SolOp, type SolWallet, type Theme,
+  KINDS, type ConnectReq, type SolAgent, type SolApp, type SolCfg, type SolOp, type SolWallet, type Theme,
 } from "./types";
 
 // an AI app's sign-in request, kept until the owner is connected and has a wallet (it may take a few steps)
@@ -145,7 +145,19 @@ export function SolanaApp() {
     const dummy = { publicKey: PublicKey.default, signTransaction: async (t: any) => t, signAllTransactions: async (t: any) => t };
     return new Program(KILLSWITCH_SOLANA_IDL as any, new AnchorProvider(new Connection(cfg.rpc), dummy as any, {}));
   }, [cfg]);
-  const usdc = cfg ? Object.values(cfg.tokens)[0] : null;
+  const usdc = cfg ? cfg.tokens.USDC ?? Object.values(cfg.tokens)[0] : null;
+  const solTok = cfg?.tokens.SOL ?? null;
+  // USD prices: USDC at 1, SOL at what the exchange gives for one now
+  const [prices, setPrices] = useState<Record<string, number>>({ USDC: 1 });
+  useEffect(() => {
+    if (!cfg?.dex || !solTok || !usdc) return;
+    const load = () =>
+      api<{ out: string }>(`/v1/sol/quote?sell=${solTok.mint}&buy=${usdc.mint}&amountIn=${10 ** solTok.decimals}`)
+        .then((q) => setPrices({ USDC: 1, SOL: Number(q.out) / 10 ** usdc.decimals }), () => {});
+    load();
+    const t = setInterval(load, 60_000);
+    return () => clearInterval(t);
+  }, [cfg]);
 
   const setWallet = useCallback((w: string) => {
     setWalletState(w);
@@ -263,19 +275,34 @@ export function SolanaApp() {
     }
   }
 
+  /** The agent's permission (and, for trading and auto-buy, its swap permission) as instructions. */
+  async function grantIxs(f: GrantForm, agentId: Uint8Array, sessionKey: PublicKey) {
+    const w = new PublicKey(wallet);
+    const day = new BN(86400);
+    const limits = [{ mint: new PublicKey(usdc!.mint), maxPerPeriod: new BN(toRaw(f.cap, usdc!.decimals).toString()), cosignAbove: new BN(toRaw(f.cosign, usdc!.decimals).toString()), period: day }];
+    // trading may also sell SOL, up to its own daily cap
+    if (f.kind === "trader" && solTok) {
+      const c = new BN(toRaw(f.solCap || "0", solTok.decimals).toString());
+      limits.push({ mint: new PublicKey(solTok.mint), maxPerPeriod: c, cosignAbove: c, period: day });
+    }
+    const ixs = [
+      await program!.methods.grant([...agentId], f.label.trim(), sessionKey, new BN(Math.floor(Date.now() / 1000) + Number(f.days) * 86400), limits).accounts({ owner: owner!, wallet: w } as any).instruction(),
+    ];
+    const swaps = KINDS.find((k) => k.id === f.kind)?.swaps;
+    if (swaps && cfg!.dex && solTok) {
+      const buy = f.kind === "trader" ? [new PublicKey(solTok.mint), new PublicKey(usdc!.mint)] : [new PublicKey(solTok.mint)];
+      ixs.push(await program!.methods.setSwap([...agentId], new PublicKey(cfg!.dex.program), buy).accounts({ owner: owner!, wallet: w, swapRules: swapRulesPda(w, agentId) } as any).instruction());
+    }
+    return ixs;
+  }
+  const grantDone = (f: GrantForm) =>
+    f.kind === "trader" ? `${f.label.trim()} can trade up to ${f.cap} ${usdc!.symbol} a day.` : f.kind === "autobuy" ? `${f.label.trim()} can buy SOL with up to ${f.cap} ${usdc!.symbol} a day.` : `${f.label.trim()} can spend up to ${f.cap} ${usdc!.symbol} a day.`;
+
   async function grant(f: GrantForm) {
     const key = Keypair.generate();
     const agentId = crypto.getRandomValues(new Uint8Array(32));
-    const w = new PublicKey(wallet);
     const label = f.label.trim();
-    const ok = await run(`Granting ${label}`, async () => [
-      await program!.methods
-        .grant([...agentId], label, key.publicKey, new BN(Math.floor(Date.now() / 1000) + Number(f.days) * 86400), [
-          { mint: new PublicKey(usdc!.mint), maxPerPeriod: new BN(toRaw(f.cap, usdc!.decimals).toString()), cosignAbove: new BN(toRaw(f.cosign, usdc!.decimals).toString()), period: new BN(86400) },
-        ])
-        .accounts({ owner: owner!, wallet: w } as any)
-        .instruction(),
-    ], `${label} can spend up to ${f.cap} ${usdc!.symbol} a day.`, "Agent added");
+    const ok = await run(`Granting ${label}`, () => grantIxs(f, agentId, key.publicKey), grantDone(f), "Agent added");
     if (ok) {
       const c: Created = { label, agentId: hex(agentId), key: bs58.encode(key.secretKey) };
       setSheet({ k: "connect", c });
@@ -300,17 +327,18 @@ export function SolanaApp() {
     await run("Stopping every agent", async () => [await program!.methods.killAll().accounts({ owner: owner!, wallet: new PublicKey(wallet) } as any).instruction()], "Every agent is stopped. Their keys no longer work.", "Kill switch");
   };
 
-  const withdraw = (amount: string) => {
-    const mint = new PublicKey(usdc!.mint);
+  const withdraw = (symbol: string, amount: string) => {
+    const t = cfg!.tokens[symbol] ?? usdc!;
+    const mint = new PublicKey(t.mint);
     const w = new PublicKey(wallet);
     const to = getAssociatedTokenAddressSync(mint, owner!);
-    return run(`Moving ${amount} ${usdc!.symbol}`, async () => [
+    return run(`Moving ${amount} ${t.symbol}`, async () => [
       createAssociatedTokenAccountIdempotentInstruction(owner!, to, owner!, mint),
       await program!.methods
-        .ownerWithdraw(new BN(toRaw(amount, usdc!.decimals).toString()))
+        .ownerWithdraw(new BN(toRaw(amount, t.decimals).toString()))
         .accounts({ owner: owner!, wallet: w, vault: vaultPda(w), mint, from: getAssociatedTokenAddressSync(mint, vaultPda(w), true), to, tokenProgram: TOKEN_PROGRAM_ID } as any)
         .instruction(),
-    ], `${amount} ${usdc!.symbol} is in your Phantom wallet.`, "Withdrawn");
+    ], `${amount} ${t.symbol} is in your Phantom wallet.`, "Withdrawn");
   };
 
   async function decide(op: SolOp, approve: boolean) {
@@ -369,14 +397,7 @@ export function SolanaApp() {
     }
     const agentId = crypto.getRandomValues(new Uint8Array(32));
     const label = f.label.trim();
-    const ok = await run(`Granting ${label}`, async () => [
-      await program!.methods
-        .grant([...agentId], label, new PublicKey(address), new BN(Math.floor(Date.now() / 1000) + Number(f.days) * 86400), [
-          { mint: new PublicKey(usdc!.mint), maxPerPeriod: new BN(toRaw(f.cap, usdc!.decimals).toString()), cosignAbove: new BN(toRaw(f.cosign, usdc!.decimals).toString()), period: new BN(86400) },
-        ])
-        .accounts({ owner: owner!, wallet: new PublicKey(wallet) } as any)
-        .instruction(),
-    ], `${label} can spend up to ${f.cap} ${usdc!.symbol} a day.`, "Agent added");
+    const ok = await run(`Granting ${label}`, () => grantIxs(f, agentId, new PublicKey(address)), grantDone(f), "Agent added");
     if (!ok) return;
     setBusy(`Granting ${label}`);
     setPend({ stage: "work", step: `Sign in Phantom to connect ${req.client}` });
@@ -418,10 +439,10 @@ export function SolanaApp() {
       ? {
           cfg, usdc, owner, info, ops, held, busy, pend, wallets: wallets ?? [], wallet, theme,
           go, ask: setSheet, open: setPanel, decide, agentTx, grant, killAll, withdraw, faucet, createWallet, setWallet, disconnect, setTheme, guardianPaused,
-          grantForApp, declineApp, signText,
+          grantForApp, declineApp, signText, prices, sol: solTok,
         }
       : null;
-    const total = info && usdc ? units(info.balances[usdc.symbol] ?? "0", usdc.decimals) : null;
+    const total = info && cfg ? Object.values(cfg.tokens).reduce((s, t) => s + units(info.balances[t.symbol] ?? "0", t.decimals) * (prices[t.symbol] ?? 0), 0) : null;
     return (
       <div className="app">
         <aside className="side">

@@ -8,7 +8,7 @@ import { Icon, agentState, dayKey, dayLabel, num, opState, plural, until, usd, w
 import { Kv, Steps } from "../pages";
 import { vaultPda } from "../../../../shared/solana";
 import { PublicKey } from "@solana/web3.js";
-import { SOL_EXPLORER, opWhat, shortSol, units, type ConnectReq, type GrantForm, type SolAgent, type SolApp, type SolOp, type Theme } from "./types";
+import { KINDS, SOL_EXPLORER, kindOf, opWhat, shortSol, units, type AgentKind, type ConnectReq, type GrantForm, type SolAgent, type SolApp, type SolOp, type Theme } from "./types";
 
 /** The hosted connector for claude.ai and ChatGPT on Solana. */
 const SOL_MCP_URL = `${location.origin}/v1/sol/mcp`;
@@ -57,7 +57,7 @@ function AgentRow({ app, a, mark }: { app: SolApp; a: SolAgent; mark?: "new" | "
     <button type="button" className={`row ag ${live ? "" : "gone"} ${mark ?? ""}`} onClick={() => app.open({ k: "agent", id: a.id })}>
       <span className="t">
         <b>{a.label}</b>
-        <span className="lbl">Payments</span>
+        <span className="lbl">{kindOf(a.kind).title}</span>
       </span>
       <span className="bud">
         {s && live ? (
@@ -86,7 +86,7 @@ function AgentCard({ app, a, mark }: { app: SolApp; a: SolAgent; mark?: "new" | 
       <span className="ag-card-h">
         <span>
           <b>{a.label}</b>
-          <span className="lbl">Payments</span>
+          <span className="lbl">{kindOf(a.kind).title}</span>
         </span>
         <St s={tone}>{app.guardianPaused(a) ? "Paused by guardian" : label}</St>
       </span>
@@ -185,8 +185,9 @@ export function HomePage({ app }: { app: SolApp }) {
   const active = agents.filter((a) => a.active);
   const paused = agents.filter((a) => a.paused);
   const killedAll = info.agents.some((a) => a.killed) && agents.length === 0;
-  const total = units(info.balances[usdc.symbol] ?? "0", usdc.decimals);
-  const exposure = Math.min(total, active.reduce((s, a) => s + (a.limits[0] ? units(a.limits[0].remaining, a.limits[0].decimals) : 0), 0));
+  const tokens = Object.values(app.cfg.tokens).map((t) => ({ t, n: units(info.balances[t.symbol] ?? "0", t.decimals) }));
+  const total = tokens.reduce((s, x) => s + x.n * (app.prices[x.t.symbol] ?? 0), 0);
+  const exposure = Math.min(total, active.reduce((s, a) => s + a.limits.reduce((v, l) => v + units(l.remaining, l.decimals) * (app.prices[l.symbol] ?? 0), 0), 0));
   const pct = total > 0 ? Math.min(100, (exposure / total) * 100) : 0;
   const funded = total > 0;
   const setupDone = funded && info.agents.length > 0 && ops.length > 0;
@@ -243,7 +244,8 @@ export function HomePage({ app }: { app: SolApp }) {
             <Tween value={total} format={(n) => usd(n)} />
           </div>
           <div className="toks">
-            {total > 0 ? <span>{num(total, 2)} {usdc.symbol}</span> : <span>Empty</span>}
+            {tokens.every((x) => x.n === 0) && <span>Empty</span>}
+            {tokens.filter((x) => x.n > 0).map((x) => <span key={x.t.symbol}>{num(x.n, x.t.decimals > 6 ? 4 : 2)} {x.t.symbol}</span>)}
             {usdc.faucet && (
               <button type="button" className="link" disabled={!!busy} onClick={app.faucet} title="Test tokens, no value">
                 + Add test {usdc.symbol}
@@ -677,26 +679,41 @@ function TxLine({ app }: { app: SolApp }) {
 }
 
 const DAYS = [["1", "1 day"], ["7", "1 week"], ["30", "1 month"], ["90", "3 months"]];
-const CAPS = ["10", "50", "100", "500"];
-const BLANK: GrantForm = { label: "Payments bot", cap: "50", cosign: "20", days: "7" };
+const formFor = (k: AgentKind, label?: string): GrantForm => {
+  const x = kindOf(k);
+  return { kind: k, label: label ?? x.label, cap: x.cap, cosign: x.cosign, days: "7", solCap: "0.5" };
+};
 
+/** Add an agent, as on Base: what it does, its limits, review. An AI app connecting by link goes through the same. */
 function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolApp; open: boolean; onClose: () => void; forApp?: ConnectReq | null }) {
   const forApp = useLatest(forAppNow);
   const [step, setStep] = useState(1);
-  const [f, setF] = useState<GrantForm>(BLANK);
+  const [f, setF] = useState<GrantForm>(formFor("payments"));
+  const [picked, setPicked] = useState<AgentKind | null>(null);
+  const kinds = KINDS.filter((k) => !k.swaps || !!app.cfg.dex);
   useEffect(() => {
     if (open) {
       setStep(1);
-      // an AI app starts small, named after the app
-      setF(forAppNow ? { label: forAppNow.client.slice(0, 32), cap: "10", cosign: "5", days: "30" } : BLANK);
+      if (forAppNow) {
+        setF({ ...formFor("api", forAppNow.client.slice(0, 32)), cap: "10", cosign: "5", days: "30" });
+        setPicked("api");
+      } else {
+        setF(formFor("payments"));
+        setPicked(null);
+      }
     }
   }, [open]);
+  const t = kindOf(f.kind);
+  const pick = (id: AgentKind) => {
+    setPicked(id);
+    if (id !== picked) setF(forApp ? { ...formFor(id, f.label), cap: f.cap, cosign: f.cosign, days: f.days } : formFor(id));
+  };
   const sym = app.usdc.symbol;
-  const valid = !!f.label.trim() && f.label.length <= 32 && Number(f.cap) > 0 && Number(f.cosign) >= 0 && Number(f.days) > 0;
+  const valid = !!f.label.trim() && f.label.length <= 32 && Number(f.cap) > 0 && Number(f.cosign) >= 0 && Number(f.days) > 0 && (f.kind !== "trader" || Number(f.solCap) >= 0);
   const busy = app.busy?.startsWith("Granting") ? "Waiting for signature" : null;
   return (
     <Dialog open={open} onClose={busy ? undefined : onClose} wide label={forApp ? `Connect ${forApp.client}` : "Add an agent"}>
-      <Steps n={step} labels={["Limits", "Review"]} />
+      <Steps n={step} labels={["What it does", "Limits", "Review"]} />
       {step === 1 && (
         <>
           {forApp ? (
@@ -707,10 +724,39 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
               </p>
             </Head>
           ) : (
-            <Head s="ok" label="New agent" title="Set the limits">
-              <p>The Killswitch program on Solana enforces these. The agent can't change them.</p>
+            <Head s="ok" label="New agent" title="What should this agent do?">
+              <p>Pick a starting point. You set the limits next.</p>
             </Head>
           )}
+          <div className="tpls" role="radiogroup" aria-label="Kind of agent">
+            {kinds.map((x) => {
+              const on = picked === x.id;
+              return (
+                <button
+                  key={x.id} type="button" role="radio" aria-checked={on} className={`tpl ${on ? "on" : ""}`}
+                  onClick={() => pick(x.id)} onDoubleClick={() => { pick(x.id); setStep(2); }}
+                >
+                  <span className="tpl-h">
+                    <Icon name={x.icon} size={20} />
+                    <Sq s={on ? "wait" : "off"} />
+                  </span>
+                  <b>{x.title}</b>
+                  <span>{x.blurb}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="dialog-f">
+            <Btn kind="ghost" className="l" onClick={onClose}>{forApp ? "Decline" : "Cancel"}</Btn>
+            <Btn kind="ink" arrow="→" disabled={!picked} onClick={() => setStep(2)}>Continue</Btn>
+          </div>
+        </>
+      )}
+      {step === 2 && (
+        <>
+          <Head s="ok" label={t.title} title="Set the limits">
+            <p>The Killswitch program on Solana enforces these. The agent can't change them.</p>
+          </Head>
           <label className="field">
             <span className="lbl">Name</span>
             <span className="input">
@@ -718,13 +764,13 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
             </span>
           </label>
           <div className="field">
-            <span className="lbl">Most it can spend per day</span>
+            <span className="lbl">{f.kind === "autobuy" ? "Most it can spend on buys per day" : f.kind === "trader" ? "Most USDC it can trade per day" : "Most it can spend per day"}</span>
             <div className="presets">
               <Seg
                 label="Daily cap"
-                value={CAPS.includes(f.cap) ? f.cap : null}
+                value={t.caps.includes(f.cap) ? f.cap : null}
                 onChange={(c) => setF({ ...f, cap: c, cosign: String(Math.min(Number(f.cosign || c), Number(c))) })}
-                options={CAPS.map((c) => ({ id: c, label: `$${c}` }))}
+                options={t.caps.map((c) => ({ id: c, label: `$${c}` }))}
               />
               <span className="input">
                 <span className="affix">$</span>
@@ -734,7 +780,7 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
             </div>
           </div>
           <label className="field">
-            <span className="lbl">Extra guardian check for single payments over</span>
+            <span className="lbl">Extra guardian check for single {t.swaps ? "swaps" : "payments"} over</span>
             <span className="input">
               <span className="affix">$</span>
               <input value={f.cosign} onChange={(e) => setF({ ...f, cosign: e.target.value })} inputMode="decimal" />
@@ -742,26 +788,37 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
             </span>
             {Number(f.cosign) > Number(f.cap) && Number(f.cap) > 0 && <span className="field-note">That is above the daily cap, so the extra check never comes into play.</span>}
           </label>
+          {f.kind === "trader" && (
+            <label className="field">
+              <span className="lbl">Most SOL it can sell per day</span>
+              <span className="input">
+                <input value={f.solCap} onChange={(e) => setF({ ...f, solCap: e.target.value })} inputMode="decimal" />
+                <span className="affix">SOL</span>
+              </span>
+            </label>
+          )}
           <div className="field">
             <span className="lbl">Access ends after</span>
             <Seg full label="Access ends after" value={f.days} onChange={(d) => setF({ ...f, days: d })} options={DAYS.map(([d, l]) => ({ id: d, label: l }))} />
           </div>
           <div className="dialog-f">
-            <Btn kind="ghost" className="l" onClick={onClose}>{forApp ? "Decline" : "Cancel"}</Btn>
-            <Btn kind="ink" arrow="→" disabled={!valid} onClick={() => setStep(2)}>Review</Btn>
+            <Btn kind="ghost" className="l" onClick={() => setStep(1)}>Back</Btn>
+            <Btn kind="ink" arrow="→" disabled={!valid} onClick={() => setStep(3)}>Review</Btn>
           </div>
         </>
       )}
-      {step === 2 && (
+      {step === 3 && (
         <>
           <Head s="ok" label="Review" title={<>Review “{f.label}”</>} />
           <div className="can">
             <div>
               <span className="lbl">It can</span>
-              <p><Sq />Send {sym} to any Solana address</p>
+              {t.can.map((c) => <p key={c}><Sq />{c}</p>)}
               <p>
                 <Sq />
-                <span>Spend up to <b>${f.cap} {sym}</b> a day</span>
+                <span>
+                  {t.swaps ? "Use" : "Spend"} up to <b>${f.cap} {sym}</b> a day{f.kind === "trader" ? <> and sell up to <b>{f.solCap} SOL</b></> : null}
+                </span>
               </p>
               <p>
                 <Sq />
@@ -770,14 +827,17 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
             </div>
             <div>
               <span className="lbl">It can't</span>
-              <p><Sq s="bad" />Touch any other token</p>
+              {t.cant.map((c) => <p key={c}><Sq s="bad" />{c}</p>)}
               <p><Sq s="bad" />Go over the daily limit, even if hacked</p>
               <p><Sq s="bad" />Change its own limits or touch your master key</p>
             </div>
           </div>
           <div className="note">
             <Sq s="hold" />
-            <span>Single payments over ${f.cosign} get an extra guardian check. Unusual ones wait for your approval.</span>
+            <span>
+              Single {t.swaps ? "swaps" : "payments"} over ${f.cosign} get an extra guardian check. Unusual ones wait for your approval.
+              {t.swaps ? " Every swap is measured on-chain: it can't spend more than it asked or get less than its minimum." : ""}
+            </span>
           </div>
           {forApp && (
             <div className="note">
@@ -790,7 +850,7 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
           )}
           <TxLine app={app} />
           <div className="dialog-f">
-            <Btn kind="ghost" className="l" disabled={!!busy} onClick={() => setStep(1)}>Back</Btn>
+            <Btn kind="ghost" className="l" disabled={!!busy} onClick={() => setStep(2)}>Back</Btn>
             <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => (forApp ? app.grantForApp(forApp, f) : app.grant(f))}>
               {forApp ? <>Sign &amp; connect {forApp.client}</> : <>Sign &amp; create agent</>}
             </Btn>
@@ -883,7 +943,8 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
       </label>
       <p className="fine">{help[tab]}</p>
       <p className="fine">
-        Your AI gets two tools: <code>wallet_status</code> and <code>wallet_send</code>. Both stay inside the limits you just set.
+        Your AI gets <code>wallet_status</code>, <code>wallet_send</code> and <code>wallet_swap</code>. Each stays inside the limits you just
+        set: it can only do what this agent's kind allows.
       </p>
       <div className="code">
         <div className="code-h">
@@ -1040,7 +1101,7 @@ function Deposit({ app, open, onClose }: { app: SolApp; open: boolean; onClose: 
   return (
     <Dialog open={open} onClose={onClose} label="Deposit">
       <Head s="ok" label="Deposit" title="Add funds to your protected wallet">
-        <p>Send {app.usdc.symbol} on Solana Devnet to this address. Move in only what your agents should be able to use.</p>
+        <p>Send {Object.keys(app.cfg.tokens).join(" or ")} on Solana Devnet to this address. Move in only what your agents should be able to use.</p>
       </Head>
       <div className="code">
         <div className="code-h">
@@ -1068,12 +1129,17 @@ function Deposit({ app, open, onClose }: { app: SolApp; open: boolean; onClose: 
 }
 
 function Withdraw({ app, open, onClose }: { app: SolApp; open: boolean; onClose: () => void }) {
+  const held = Object.values(app.cfg.tokens).filter((t) => BigInt(app.info.balances[t.symbol] ?? "0") > 0n);
+  const [sym, setSym] = useState(app.usdc.symbol);
   const [amount, setAmount] = useState("");
   useEffect(() => {
-    if (open) setAmount("");
+    if (open) {
+      setAmount("");
+      setSym(held.find((t) => t.symbol === app.usdc.symbol)?.symbol ?? held[0]?.symbol ?? app.usdc.symbol);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
-  const sym = app.usdc.symbol;
-  const dec = app.usdc.decimals;
+  const dec = (app.cfg.tokens[sym] ?? app.usdc).decimals;
   const have = units(app.info.balances[sym] ?? "0", dec);
   const n = Number(amount);
   const ok = /^\d*\.?\d*$/.test(amount) && n > 0 && n <= have && (amount.split(".")[1]?.length ?? 0) <= dec;
@@ -1091,6 +1157,15 @@ function Withdraw({ app, open, onClose }: { app: SolApp; open: boolean; onClose:
           <span>The protected wallet is empty.</span>
         </div>
       ) : (
+        <>
+        {held.length > 1 && (
+          <div className="field">
+            <span className="lbl">Token</span>
+            <div>
+              <Seg label="Token" value={sym} onChange={(x) => { setSym(x); setAmount(""); }} options={held.map((t) => ({ id: t.symbol, label: t.symbol }))} />
+            </div>
+          </div>
+        )}
         <label className="field">
           <span className="lbl">Amount</span>
           <span className="input">
@@ -1099,19 +1174,27 @@ function Withdraw({ app, open, onClose }: { app: SolApp; open: boolean; onClose:
             <span className="affix">{sym}</span>
           </span>
           <span className="field-note">
-            {num(have, 2)} {sym} in the protected wallet{n > have ? ". That is more than there is." : "."}
+            {num(have, dec > 6 ? 6 : 2)} {sym} in the protected wallet{n > have ? ". That is more than there is." : "."}
           </span>
         </label>
+        </>
       )}
       <TxLine app={app} />
       <div className="dialog-f">
         <Btn kind="ghost" className="l" disabled={!!busy} onClick={onClose}>Cancel</Btn>
-        <Btn kind="ink" arrow="→" busy={busy} disabled={!ok || !!app.busy} onClick={() => app.withdraw(amount).then((d) => d && onClose())}>
+        <Btn kind="ink" arrow="→" busy={busy} disabled={!ok || !!app.busy} onClick={() => app.withdraw(sym, amount).then((d) => d && onClose())}>
           Sign &amp; withdraw
         </Btn>
       </div>
     </Dialog>
   );
+}
+
+/** A raw amount of a token (by mint), in whole units with its symbol. */
+function tokenAmount(app: SolApp, mint: string | null | undefined, raw: string | null | undefined) {
+  const t = Object.values(app.cfg.tokens).find((x) => x.mint === mint);
+  if (!t || !raw) return "?";
+  return `${num(units(raw, t.decimals), t.decimals > 6 ? 6 : 2)} ${t.symbol}`;
 }
 
 function TxLink({ hash }: { hash: string }) {
@@ -1262,7 +1345,16 @@ function OpStory({ app, op }: { app: SolApp; op: SolOp }) {
           <Kv k="Agent">
             <span className="mono" title={op.agent_id}>{op.label} · {op.agent_id.slice(0, 8)}</span>
           </Kv>
-          <Kv k="Recipient" mono={op.recipient_owner ?? op.recipient} />
+          {op.kind === "swap" ? (
+            <Kv k="Swap">
+              <p>
+                {op.got ? `Got ${tokenAmount(app, op.out_mint, op.got)}` : `At least ${tokenAmount(app, op.out_mint, op.min_out)}`}
+                {op.quote_out ? ` · market then: ${tokenAmount(app, op.out_mint, op.quote_out)}` : ""}
+              </p>
+            </Kv>
+          ) : (
+            <Kv k="Recipient" mono={op.recipient_owner ?? op.recipient} />
+          )}
           <Kv k="Route">
             <p>{bypass ? "Outside Killswitch" : "Through the Killswitch relay"}</p>
           </Kv>
@@ -1317,7 +1409,7 @@ function AgentStory({ app, a }: { app: SolApp; a: SolAgent }) {
   return (
     <>
       <div className="blk">
-        <span className="lbl">Payments</span>
+        <span className="lbl">{kindOf(a.kind).title}</span>
         <h2>{a.label}</h2>
       </div>
       {live && a.limits.length > 0 && (
@@ -1346,10 +1438,12 @@ function AgentStory({ app, a }: { app: SolApp; a: SolAgent }) {
         <span className="lbl">Allowed</span>
         <div className="plain">
           {live ? (
-            <div>
-              <Sq />
-              Send {app.usdc.symbol} to any Solana address
-            </div>
+            kindOf(a.kind).can.map((c) => (
+              <div key={c}>
+                <Sq />
+                {c}
+              </div>
+            ))
           ) : (
             <div>
               <Sq s="off" />

@@ -5,12 +5,13 @@ import { readFileSync } from "node:fs";
 import anchor from "@anchor-lang/core";
 import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAccount, getAssociatedTokenAddressSync, getOrCreateAssociatedTokenAccount, mintTo } from "@solana/spl-token";
-import { KILLSWITCH_SOLANA_IDL, agentPda, ed25519Instruction, opMessage, vaultPda } from "../../../shared/solana.js";
+import { KILLSWITCH_SOLANA_IDL, agentPda, ed25519Instruction, opMessage, swapMessage, swapRulesPda, vaultPda } from "../../../shared/solana.js";
+import { makeDex, type DexConfig } from "./dex.js";
 
 const { AnchorProvider, BN, Program, Wallet } = anchor;
 
-export type SolToken = { symbol: string; mint: string; decimals: number; faucet?: boolean };
-export type SolDeployment = { cluster: string; rpc: string; programId: string; tokens: Record<string, SolToken> };
+export type SolToken = { symbol: string; mint: string; decimals: number; faucet?: boolean; name?: string };
+export type SolDeployment = { cluster: string; rpc: string; programId: string; tokens: Record<string, SolToken>; dex?: DexConfig };
 
 export const solDep: SolDeployment = JSON.parse(readFileSync(process.env.KS_SOLANA_DEPLOYMENT!, "utf8"));
 export const conn = new Connection(process.env.KS_SOLANA_RPC ?? solDep.rpc, "confirmed");
@@ -24,6 +25,8 @@ export const relayer = keypair("KS_SOLANA_RELAYER_KEY");
 // In production the guardian key lives in a KMS; here it is an env var, as on Base.
 export const guardian = keypair("KS_SOLANA_GUARDIAN_KEY");
 export const program = new Program(KILLSWITCH_SOLANA_IDL as any, new AnchorProvider(conn, new Wallet(relayer), { commitment: "confirmed" }));
+/** The exchange agents may swap through (null: swaps are off on this relay). */
+export const dex = makeDex(solDep.dex, conn);
 const accounts = program.account as any;
 
 export const bs58 = anchor.utils.bytes.bs58;
@@ -188,6 +191,73 @@ export function sendSol(to: PublicKey, sol: number): Promise<string> {
   );
 }
 export const solBalance = async (who: PublicKey) => (await conn.getBalance(who)) / LAMPORTS_PER_SOL;
+
+// ------------------------------------------------------------------ swaps
+export type SwapRules = { dexProgram: PublicKey; buyMints: PublicKey[] };
+export async function readSwapRules(wallet: PublicKey, agentId: Uint8Array): Promise<SwapRules | null> {
+  const r = await accounts.swapRules.fetchNullable(swapRulesPda(wallet, agentId));
+  return r ? { dexProgram: r.dexProgram, buyMints: r.buyMints } : null;
+}
+
+export type SwapRequest = {
+  wallet: PublicKey; agent: SolAgent; sell: PublicKey; buy: PublicKey; amountIn: bigint; minOut: bigint; nonce: bigint; deadline: bigint; signature: Uint8Array;
+};
+
+/** The swap transaction: make sure the wallet can hold what it buys, the agent's signature check, then agent_swap
+ *  with the exchange's own accounts after it. */
+export async function buildSwap(r: SwapRequest, cosign: boolean): Promise<Transaction> {
+  if (!dex) throw new Error("swaps are not configured on this relay");
+  const vault = vaultPda(r.wallet);
+  const msg = swapMessage({ wallet: r.wallet, agentId: r.agent.agentId, sell: r.sell, buy: r.buy, amountIn: r.amountIn, minOut: r.minOut, dex: dex.programId, nonce: r.nonce, deadline: r.deadline });
+  const d = dex.instruction(r.sell, r.buy, r.amountIn, r.minOut, vault);
+  const vaultOut = vaultAta(r.wallet, r.buy);
+  const tx: Transaction = await program.methods
+    .agentSwap(new BN(r.amountIn.toString()), new BN(r.minOut.toString()), new BN(r.nonce.toString()), new BN(r.deadline.toString()), d.data)
+    .accounts({
+      submitter: relayer.publicKey, wallet: r.wallet, agent: r.agent.address, swapRules: swapRulesPda(r.wallet, r.agent.agentId), vault,
+      inMint: r.sell, outMint: r.buy, vaultIn: vaultAta(r.wallet, r.sell), vaultOut, dexProgram: dex.programId,
+      guardian: cosign ? guardian.publicKey : null,
+    } as any)
+    .remainingAccounts(d.accounts)
+    .preInstructions([
+      createAssociatedTokenAccountIdempotentInstruction(relayer.publicKey, vaultOut, vault, r.buy),
+      ed25519Instruction(r.agent.sessionKey, msg, r.signature),
+    ])
+    .transaction();
+  tx.feePayer = relayer.publicKey;
+  tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
+  return tx;
+}
+
+export async function simulateSwap(r: SwapRequest, cosign: boolean): Promise<{ ok: true } | { ok: false; name: string; human: string }> {
+  const tx = await buildSwap(r, cosign);
+  const res = await conn.simulateTransaction(tx, cosign ? [relayer, guardian] : [relayer]);
+  if (!res.value.err) return { ok: true };
+  const pe = programError(res.value.logs, JSON.stringify(res.value.err));
+  // the exchange's own refusal (its price moved past the minimum)
+  if (pe.name === "Unknown" && (res.value.logs ?? []).some((l) => /Slippage|less than the minimum/.test(l))) return { ok: false, name: "Slippage", human: "the price moved: the exchange would give less than the minimum" };
+  return { ok: false, ...pe };
+}
+
+const events = new anchor.EventParser(program.programId, new anchor.BorshCoder(KILLSWITCH_SOLANA_IDL as any));
+/** Send the swap; what it really spent and got, from the program's event. */
+export function submitSwap(r: SwapRequest, cosign: boolean): Promise<{ tx: string; spent: bigint; got: bigint }> {
+  return serial(async () => {
+    const tx = await buildSwap(r, cosign);
+    let sig: string;
+    try {
+      sig = await sendAndConfirmTransaction(conn, tx, cosign ? [relayer, guardian] : [relayer], { commitment: "confirmed" });
+    } catch (e: any) {
+      const pe = programError(e?.logs ?? e?.transactionLogs, String(e?.message ?? e).split(String.fromCharCode(10))[0]);
+      throw Object.assign(new Error(pe.human), { code: pe.name });
+    }
+    const t = await conn.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    for (const ev of events.parseLogs(t?.meta?.logMessages ?? [])) {
+      if (ev.name.toLowerCase() === "agentswapped") return { tx: sig, spent: BigInt((ev.data as any).spent.toString()), got: BigInt((ev.data as any).got.toString()) };
+    }
+    return { tx: sig, spent: r.amountIn, got: r.minOut };
+  });
+}
 
 /** Testnet: mint test tokens into a wallet's vault (the relayer is the test token's mint authority). */
 export function faucet(wallet: PublicKey, token: SolToken, amount: bigint): Promise<string> {

@@ -20,9 +20,14 @@ const key = (v: string, what = "address") => {
   return p;
 };
 
-function agentJson(a: sol.SolAgent, epoch: bigint) {
+async function agentJson(a: sol.SolAgent, epoch: bigint) {
   const now = Math.floor(Date.now() / 1000);
+  const rules = a.exists ? await sol.readSwapRules(a.wallet, a.agentId).catch(() => null) : null;
+  const buys = (rules?.buyMints ?? []).map((m) => sol.tokenByMint(m)?.symbol ?? sol.short(m));
   return {
+    // trading: may buy back what it pays with; auto-buy: buys only; payments: no swapping
+    kind: !buys.length ? "payments" : buys.length === 1 ? "autobuy" : "trader",
+    swap: rules && buys.length ? { dex: rules.dexProgram.toBase58(), buy: buys } : null,
     id: Buffer.from(a.agentId).toString("hex"), address: a.address.toBase58(), label: a.label, sessionKey: a.sessionKey.toBase58(),
     validUntil: a.validUntil, nonce: a.nonce.toString(), paused: a.paused, exists: a.exists, killed: a.exists && a.epoch !== epoch,
     expired: a.exists && now > a.validUntil, active: a.exists && !a.paused && a.epoch === epoch && now <= a.validUntil,
@@ -36,12 +41,13 @@ function agentJson(a: sol.SolAgent, epoch: bigint) {
   };
 }
 const opJson = (o: store.SolOpRow) => ({ ...o, reasons: JSON.parse(o.reasons), llm: o.llm ? JSON.parse(o.llm) : null });
+const dexJson = () => (sol.dex ? { program: sol.dex.programId.toBase58(), kind: sol.solDep.dex!.kind, pools: sol.solDep.dex!.pools } : null);
 
 export function mountSolana(app: Hono) {
   app.get("/v1/sol/config", (c) =>
     send(c, {
       cluster: sol.solDep.cluster, programId: sol.program.programId.toBase58(), rpc: sol.solDep.rpc, tokens: sol.solDep.tokens,
-      guardian: sol.guardian.publicKey.toBase58(), relayer: sol.relayer.publicKey.toBase58(),
+      guardian: sol.guardian.publicKey.toBase58(), relayer: sol.relayer.publicKey.toBase58(), dex: dexJson(),
     }),
   );
 
@@ -54,7 +60,7 @@ export function mountSolana(app: Hono) {
     return send(c, {
       address: w.address.toBase58(), owner: w.owner.toBase58(), guardian: w.guardian.toBase58(), epoch: w.epoch.toString(),
       vault: sol.vaultAta(w.address, new PublicKey(Object.values(sol.solDep.tokens)[0].mint)).toBase58(),
-      balances: await sol.balances(w.address), agents: agents.map((a) => agentJson(a, w.epoch)),
+      balances: await sol.balances(w.address), agents: await Promise.all(agents.map((a) => agentJson(a, w.epoch))),
     });
   });
 
@@ -64,7 +70,7 @@ export function mountSolana(app: Hono) {
     const id = c.req.param("id");
     if (!wallet || !/^[0-9a-fA-F]{64}$/.test(id)) throw new ClientError("unknown wallet or agent");
     const a = await sol.readAgent(w, Uint8Array.from(Buffer.from(id, "hex")));
-    return send(c, a ? agentJson(a, wallet.epoch) : { exists: false });
+    return send(c, a ? await agentJson(a, wallet.epoch) : { exists: false });
   });
 
   app.get("/v1/sol/wallets/:wallet/ops", (c) => send(c, { ops: store.opsOf(key(c.req.param("wallet"), "wallet").toBase58()).map(opJson) }));
@@ -73,6 +79,14 @@ export function mountSolana(app: Hono) {
     const body = await c.req.json().catch(() => null);
     if (!body) throw new ClientError("expected JSON");
     return send(c, await guard.submit(body));
+  });
+
+  // swaps: what a swap would give now, and an agent's signed swap through the guardian
+  app.get("/v1/sol/quote", async (c) => send(c, await guard.quoteSwap(c.req.query("sell") ?? "", c.req.query("buy") ?? "", c.req.query("amountIn") ?? "")));
+  app.post("/v1/sol/swaps", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (!body) throw new ClientError("expected JSON");
+    return send(c, await guard.submitSwap(body));
   });
 
   app.get("/v1/sol/ops/:id", (c) => {
@@ -164,18 +178,23 @@ function startWatcher() {
   async function handle(l: { err: unknown; logs: string[]; signature: string }) {
     if (l.err) return;
     for (const ev of parser.parseLogs(l.logs)) {
-      if (ev.name.toLowerCase() !== "agentpaid") continue;
+      const kind = ev.name.toLowerCase();
+      if (kind !== "agentpaid" && kind !== "agentswapped") continue;
       const d = ev.data as any;
       if ((d.submitter as PublicKey).equals(sol.relayer.publicKey)) continue; // ours
       const wallet = d.wallet as PublicKey;
       const agentId = Uint8Array.from(d.agentId);
       const agent = await sol.readAgent(wallet, agentId);
       console.log(`[solana][watcher] bypass on ${sol.short(wallet)} agent ${Buffer.from(agentId).toString("hex").slice(0, 8)} tx ${l.signature}`);
+      const swap = kind === "agentswapped";
       store.insertOp({
         id: `bypass-${l.signature}`, wallet: wallet.toBase58(), agent_id: Buffer.from(agentId).toString("hex"), nonce: Number(d.nonce.toString()),
-        mint: (d.mint as PublicKey).toBase58(), recipient: (d.to as PublicKey).toBase58(), recipient_owner: null, amount: d.amount.toString(),
-        deadline: 0, signature: null, intent: null, source: "bypass", status: "rejected",
-        summary: `send ${sol.fmt(d.mint, BigInt(d.amount.toString()))} around the relay`,
+        mint: ((swap ? d.inMint : d.mint) as PublicKey).toBase58(), recipient: ((swap ? d.outMint : d.to) as PublicKey).toBase58(), recipient_owner: null,
+        amount: (swap ? d.spent : d.amount).toString(), deadline: 0, signature: null, intent: null, source: "bypass", status: "rejected",
+        summary: swap
+          ? `swapped ${sol.fmt(d.inMint, BigInt(d.spent.toString()))} for ${sol.fmt(d.outMint, BigInt(d.got.toString()))} around the relay`
+          : `send ${sol.fmt(d.mint, BigInt(d.amount.toString()))} around the relay`,
+        kind: swap ? "swap" : "transfer", out_mint: swap ? (d.outMint as PublicKey).toBase58() : null,
       });
       if (agent && agent.exists && !agent.paused) {
         await sol.guardianPause(wallet, agent.address).catch((e) => console.error("[solana][watcher] pause failed", e?.message));

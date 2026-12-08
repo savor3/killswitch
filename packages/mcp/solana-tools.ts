@@ -8,7 +8,7 @@ const text = (t: string) => ({ content: [{ type: "text" as const, text: t }] });
 
 function explain(r: SolanaOpResult) {
   const lines = [`status: ${r.status}`];
-  if (r.status === "confirmed") lines.push(`done. Solana transaction ${r.tx}`);
+  if (r.status === "confirmed") lines.push(`done.${r.got ? ` Got ${r.got}.` : ""} Solana transaction ${r.tx}`);
   if (r.status === "held") lines.push("The wallet owner must approve this payment. Do not retry; tell the user it is waiting for approval in the Killswitch app.");
   if (r.status === "blocked" || r.status === "rejected") lines.push("This payment is NOT allowed. Do not retry or try to work around it; report it to the user.");
   if (r.paused) lines.push("Your permission has been PAUSED by the guardian. Stop using the wallet and tell the user.");
@@ -29,10 +29,31 @@ export function registerSolanaWalletTools(server: McpServer, agent: KillswitchSo
       try {
         const [s, b] = await Promise.all([agent.status(), agent.balances()]);
         return text(JSON.stringify({
-          network: "Solana", agent: s.label, active: s.active, paused: s.paused, killed: s.killed, expires: new Date(s.validUntil * 1000).toISOString(),
+          network: "Solana", agent: s.label, kind: s.kind, swap: s.swap ? `may swap, buying only: ${s.swap.buy.join(", ")}` : "no swapping (payments only)", active: s.active, paused: s.paused, killed: s.killed, expires: new Date(s.validUntil * 1000).toISOString(),
           caps: (s.limits ?? []).map((l: any) => `${l.text} used this period (guardian co-signs single payments above ${Number(l.cosignAbove) / 10 ** l.decimals} ${l.symbol})`),
           balances: b, networkFees: "Paid by the Killswitch relayer: the agent never needs SOL.",
         }, null, 2));
+      } catch (e) {
+        return text(`error: ${(e as Error).message}`);
+      }
+    },
+  );
+  server.registerTool(
+    "wallet_swap",
+    {
+      description:
+        "Swap tokens inside the user's Killswitch wallet on Solana (e.g. USDC → SOL), at the current price with a small slippage limit. Only works if the owner gave this agent trading or auto-buy permission; it can only buy the tokens it was allowed. Always state the real reason in `reason`.",
+      inputSchema: {
+        sell: z.string().describe("Token to pay with, e.g. USDC"),
+        buy: z.string().describe("Token to buy, e.g. SOL"),
+        amount: z.string().describe('How much to sell, in whole units, e.g. "10"'),
+        reason: z.string().describe("Why you are swapping, in plain words"),
+        maxSlippagePct: z.number().optional().describe("Most you accept below the current price, in percent (default 1)"),
+      },
+    },
+    async (a: any) => {
+      try {
+        return text(explain(await agent.swap(a.sell, a.buy, a.amount, a.reason, a.maxSlippagePct ?? 1)));
       } catch (e) {
         return text(`error: ${(e as Error).message}`);
       }

@@ -15,6 +15,9 @@ export const vaultPda = (wallet: PublicKey) =>
   PublicKey.findProgramAddressSync([Buffer.from("vault"), wallet.toBuffer()], KILLSWITCH_PROGRAM_ID)[0];
 export const agentPda = (wallet: PublicKey, agentId: Uint8Array) =>
   PublicKey.findProgramAddressSync([Buffer.from("agent"), wallet.toBuffer(), Buffer.from(agentId)], KILLSWITCH_PROGRAM_ID)[0];
+/** An agent's swap permission: the exchange it may use and the tokens it may buy. */
+export const swapRulesPda = (wallet: PublicKey, agentId: Uint8Array) =>
+  PublicKey.findProgramAddressSync([Buffer.from("swap"), wallet.toBuffer(), Buffer.from(agentId)], KILLSWITCH_PROGRAM_ID)[0];
 
 const u64le = (v: bigint) => {
   const b = Buffer.alloc(8);
@@ -32,6 +35,16 @@ export function opMessage(p: { wallet: PublicKey; agentId: Uint8Array; mint: Pub
   return Buffer.concat([
     OP_TAG, KILLSWITCH_PROGRAM_ID.toBuffer(), p.wallet.toBuffer(), Buffer.from(p.agentId), p.mint.toBuffer(), p.to.toBuffer(),
     u64le(p.amount), u64le(p.nonce), i64le(p.deadline),
+  ]);
+}
+
+const SWAP_TAG = Buffer.from("KILLSWITCH_SW_V1");
+/** The exact bytes an agent signs for one swap (swap_message in the program):
+ *  tag | program | wallet | agent | sell mint | buy mint | amount in | min out | exchange program | nonce | deadline. */
+export function swapMessage(p: { wallet: PublicKey; agentId: Uint8Array; sell: PublicKey; buy: PublicKey; amountIn: bigint; minOut: bigint; dex: PublicKey; nonce: bigint; deadline: bigint }) {
+  return Buffer.concat([
+    SWAP_TAG, KILLSWITCH_PROGRAM_ID.toBuffer(), p.wallet.toBuffer(), Buffer.from(p.agentId), p.sell.toBuffer(), p.buy.toBuffer(),
+    u64le(p.amountIn), u64le(p.minOut), p.dex.toBuffer(), u64le(p.nonce), i64le(p.deadline),
   ]);
 }
 

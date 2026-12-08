@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { PublicKey } from "@solana/web3.js";
 import { ed25519 } from "@noble/curves/ed25519";
-import { opMessage } from "../../../shared/solana.js";
+import { opMessage, swapMessage } from "../../../shared/solana.js";
 import { review, llmEnabled, type LlmReview } from "../llm.js";
 import { ClientError } from "../guardian.js";
 import * as sol from "./chain.js";
@@ -23,6 +23,8 @@ export type SolSubmitInput = {
 };
 export type SolResult = {
   id: string; status: string; verdict: string; reasons: string[]; tx?: string; paused?: boolean; llm?: LlmReview | null; remaining?: Record<string, string>;
+  /** a swap: what it bought */
+  got?: string;
 };
 type Signal = { points: number; text: string };
 
@@ -213,6 +215,15 @@ export async function decide(id: string, approve: boolean, ownerSignature: strin
   const agent = await sol.readAgent(walletKey, Uint8Array.from(Buffer.from(op.agent_id, "hex")));
   if (!agent?.exists) throw new ClientError("this agent's permission was revoked; the payment can't run");
   if (agent.paused) throw new ClientError("this agent is paused; resume it first, then approve");
+  if (op.kind === "swap") {
+    const sreq: sol.SwapRequest = {
+      wallet: walletKey, agent, sell: new PublicKey(op.mint), buy: new PublicKey(op.out_mint!), amountIn: BigInt(op.amount), minOut: BigInt(op.min_out!),
+      nonce: BigInt(op.nonce), deadline: BigInt(op.deadline), signature: Uint8Array.from(Buffer.from(op.signature!, "hex")),
+    };
+    const l = agent.limits.find((x) => x.mint.equals(sreq.sell));
+    const cos = !!l && sreq.amountIn > l.cosignAbove;
+    return executeSwap(id, sreq, cos, cos ? "cosign" : "allow", [...reasons, "approved by owner"]);
+  }
   const req: sol.TransferRequest = {
     wallet: walletKey, agent, mint: new PublicKey(op.mint), to: new PublicKey(op.recipient), amount: BigInt(op.amount), nonce: BigInt(op.nonce),
     deadline: BigInt(op.deadline), signature: Uint8Array.from(Buffer.from(op.signature!, "hex")),
@@ -220,4 +231,140 @@ export async function decide(id: string, approve: boolean, ownerSignature: strin
   const limit = agent.limits.find((l) => l.mint.equals(req.mint));
   const cosign = !!limit && req.amount > limit.cosignAbove;
   return execute(id, req, cosign, cosign ? "cosign" : "allow", [...reasons, "approved by owner"]);
+}
+
+// ------------------------------------------------------------------ swaps
+export type SolSwapInput = {
+  wallet: string; agentId: string; sell: string; buy: string; amountIn: string; minOut: string; nonce: string | number; deadline: string | number;
+  signature: string; intent?: string | null;
+};
+
+/** What a swap would give now, for the agent (and the app) to choose a minimum. */
+export async function quoteSwap(sell: string, buy: string, amountIn: string) {
+  if (!sol.dex) throw new ClientError("swaps are not available on this network yet");
+  const [s, b] = [need(sell, "sell"), need(buy, "buy")];
+  let amount: bigint;
+  try {
+    amount = BigInt(amountIn);
+  } catch {
+    throw new ClientError("amountIn must be a whole number of base units");
+  }
+  if (amount <= 0n) throw new ClientError("amountIn must be more than zero");
+  const q = await sol.dex.quote(s, b, amount);
+  return { sell: s.toBase58(), buy: b.toBase58(), amountIn: amount.toString(), out: q.out.toString(), text: `${sol.fmt(s, amount)} → ${sol.fmt(b, q.out)}`, dex: sol.dex.programId.toBase58() };
+}
+
+/** An agent's swap: checked, priced, scored, then swapped, held for the owner, or refused. The program measures the
+ *  wallet around the exchange whatever happens here. */
+export async function submitSwap(input: SolSwapInput): Promise<SolResult> {
+  if (!sol.dex) throw new ClientError("swaps are not available on this network yet");
+  const walletKey = need(input.wallet, "wallet");
+  const sell = need(input.sell, "sell");
+  const buy = need(input.buy, "buy");
+  const agentId = agentIdBytes(input.agentId);
+  const agentHex = Buffer.from(agentId).toString("hex");
+  const signature = sigBytes(input.signature);
+  let amountIn: bigint, minOut: bigint, nonce: bigint, deadline: bigint;
+  try {
+    [amountIn, minOut, nonce, deadline] = [BigInt(input.amountIn), BigInt(input.minOut), BigInt(input.nonce), BigInt(input.deadline)];
+  } catch {
+    throw new ClientError("amountIn, minOut, nonce and deadline must be whole numbers");
+  }
+  if (amountIn <= 0n || minOut <= 0n) throw new ClientError("amountIn and minOut must be more than zero");
+  const intent = input.intent?.slice(0, 500) ?? null;
+
+  const wallet = await sol.readWallet(walletKey);
+  if (!wallet) throw new ClientError("not a Killswitch wallet on Solana");
+  const agent = await sol.readAgent(walletKey, agentId);
+  if (!agent || !agent.exists) throw new ClientError("agent has no permission on this wallet");
+  const msg = swapMessage({ wallet: walletKey, agentId, sell, buy, amountIn, minOut, dex: sol.dex.programId, nonce, deadline });
+  if (!ed25519.verify(signature, msg, agent.sessionKey.toBytes())) throw new ClientError("bad signature: not this agent's key, or not this swap");
+  if (nonce !== agent.nonce) throw new ClientError(`stale or reused request (nonce ${nonce}, expected ${agent.nonce})`);
+
+  const q = await sol.dex.quote(sell, buy, amountIn);
+  const id = randomUUID();
+  const summary = `swap ${sol.fmt(sell, amountIn)} for at least ${sol.fmt(buy, minOut)}`;
+  store.insertOp({
+    id, wallet: walletKey.toBase58(), agent_id: agentHex, nonce: Number(nonce), mint: sell.toBase58(), recipient: buy.toBase58(), recipient_owner: null,
+    amount: amountIn.toString(), deadline: Number(deadline), signature: Buffer.from(signature).toString("hex"), intent, source: "relay", status: "pending", summary,
+    kind: "swap", out_mint: buy.toBase58(), min_out: minOut.toString(), quote_out: q.out.toString(),
+  });
+  const req: sol.SwapRequest = { wallet: walletKey, agent, sell, buy, amountIn, minOut, nonce, deadline, signature };
+  const limit = agent.limits.find((l) => l.mint.equals(sell));
+  const needsCosign = !!limit && amountIn > limit.cosignAbove;
+
+  const sim = await sol.simulateSwap(req, needsCosign);
+  if (!sim.ok) return blockedSwap(id, wallet, agent, sim);
+
+  // ---- the rules: how much worse than the market price the agent accepts, cap use, speed, a stated reason
+  const signals: Signal[] = [];
+  const worse = q.out > 0n ? Number(((q.out - minOut) * 10_000n) / q.out) / 100 : 0;
+  if (worse > 10) signals.push({ points: 45, text: `accepts ${worse.toFixed(1)}% less than the market price (${sol.fmt(buy, q.out)})` });
+  else if (worse > 3) signals.push({ points: 30, text: `accepts ${worse.toFixed(1)}% less than the market price (${sol.fmt(buy, q.out)})` });
+  if (limit) {
+    const left = sol.remaining(limit);
+    if (left > 0n && amountIn * 100n >= left * 80n) signals.push({ points: 25, text: `uses ${Number((amountIn * 100n) / left)}% of the remaining ${sol.fmt(sell, left)} cap` });
+  }
+  const recent = store.recentOps(walletKey.toBase58(), agentHex, 600);
+  if (recent.length >= 5) signals.push({ points: 20, text: `${recent.length} operations in the last 10 minutes` });
+  if (!intent) signals.push({ points: 10, text: "no stated intent" });
+  const score = total(signals);
+  const reasons = signals.map((x) => x.text);
+  store.updateOp(id, { score, reasons: JSON.stringify(reasons) });
+
+  let verdict: "allow" | "hold" | "reject";
+  let llm: LlmReview | null = null;
+  if (score >= 70) verdict = "reject";
+  else if (score >= 30) {
+    const past = store.recentOps(walletKey.toBase58(), agentHex, 3600).filter((o) => o.id !== id).slice(-6).reverse().map((o) => `${o.summary} [${o.status}]`);
+    llm = await review({
+      template: `${templateText(agent)}; may swap through the approved exchange`, intent, summary,
+      effects: [`-${sol.fmt(sell, amountIn)}`, `+at least ${sol.fmt(buy, minOut)} (market now: ${sol.fmt(buy, q.out)})`], signals: reasons, recent: past,
+    });
+    verdict = llm ? llm.verdict : "hold";
+    if (llm) store.updateOp(id, { llm: JSON.stringify(llm) });
+    else reasons.push(llmEnabled() ? "AI review unavailable; held for the owner" : "AI review off; held for the owner");
+  } else verdict = "allow";
+
+  if (verdict === "reject") {
+    const tx = await sol.guardianPause(walletKey, agent.address).catch(() => undefined);
+    store.updateOp(id, { status: "rejected", verdict: "reject", reasons: JSON.stringify(reasons) });
+    return { id, status: "rejected", verdict: "reject", reasons: llm ? [...reasons, ...llm.reasons] : reasons, paused: true, llm, tx };
+  }
+  if (verdict === "hold") {
+    store.updateOp(id, { status: "held", verdict: "hold", reasons: JSON.stringify(reasons) });
+    return { id, status: "held", verdict: "hold", reasons: llm ? [...reasons, ...llm.reasons] : reasons, llm };
+  }
+  return executeSwap(id, req, needsCosign, needsCosign ? "cosign" : "allow", reasons, llm);
+}
+
+async function executeSwap(id: string, req: sol.SwapRequest, cosign: boolean, verdict: string, reasons: string[], llm?: LlmReview | null): Promise<SolResult> {
+  try {
+    const r = await sol.submitSwap(req, cosign);
+    store.updateOp(id, {
+      status: "confirmed", verdict, cosigned: cosign ? 1 : 0, tx: r.tx, got: r.got.toString(), amount: r.spent.toString(), reasons: JSON.stringify(reasons),
+      summary: `swapped ${sol.fmt(req.sell, r.spent)} for ${sol.fmt(req.buy, r.got)}`,
+    });
+    return { id, status: "confirmed", verdict, reasons, tx: r.tx, llm, remaining: await remainingOf(req.wallet, req.agent.agentId), got: sol.fmt(req.buy, r.got) };
+  } catch (e: any) {
+    store.updateOp(id, { status: "failed", verdict, error: e?.message ?? String(e) });
+    return { id, status: "failed", verdict, reasons: [...reasons, e?.message ?? String(e)] };
+  }
+}
+
+/** Refused by the program in simulation; three refused attempts in ten minutes pause the agent. */
+async function blockedSwap(id: string, wallet: sol.SolWallet, agent: sol.SolAgent, why: { name: string; human: string }): Promise<SolResult> {
+  const reasons = [`blocked on-chain: ${why.human}`];
+  let pause = false;
+  if (!["AgentIsPaused", "AgentKilled", "PermissionExpired", "UnknownAgent", "Slippage"].includes(why.name)) {
+    const recentBlocked = store.recentOps(wallet.address.toBase58(), Buffer.from(agent.agentId).toString("hex"), 600).filter((o) => o.status === "blocked").length;
+    if (recentBlocked >= 3) {
+      pause = true;
+      reasons.push(`${recentBlocked} blocked attempts in 10 minutes`);
+    }
+  }
+  let tx: string | undefined;
+  if (pause && agent.exists && !agent.paused) tx = await sol.guardianPause(wallet.address, agent.address).catch(() => undefined);
+  store.updateOp(id, { status: pause ? "rejected" : "blocked", verdict: pause ? "reject" : "blocked", reasons: JSON.stringify(reasons), error: why.name });
+  return { id, status: pause ? "rejected" : "blocked", verdict: pause ? "reject" : "blocked", reasons, paused: pause, tx };
 }

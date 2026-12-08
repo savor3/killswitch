@@ -3,7 +3,7 @@
 // the program enforces the owner's caps whatever happens. The agent needs no SOL.
 import { Keypair, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { opMessage, signOp } from "../../shared/solana.js";
+import { opMessage, signOp, swapMessage } from "../../shared/solana.js";
 
 export type SolanaAgentOptions = {
   relayUrl: string;
@@ -18,6 +18,8 @@ export type SolanaAgentOptions = {
 export type SolanaOpResult = {
   id: string; status: "confirmed" | "blocked" | "held" | "rejected" | "failed" | "denied"; verdict: string; reasons: string[];
   tx?: string; paused?: boolean; remaining?: Record<string, string>;
+  /** a swap: what it bought */
+  got?: string;
 };
 
 const b58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -40,13 +42,23 @@ function fromBase58(s: string): Uint8Array {
   return Uint8Array.from(bytes);
 }
 
+const toRaw = (amount: string, decimals: number) => {
+  const [whole, frac = ""] = amount.trim().split(".");
+  return BigInt(whole || "0") * 10n ** BigInt(decimals) + BigInt((frac + "0".repeat(decimals)).slice(0, decimals) || "0");
+};
+function tokenOf(c: { tokens: Record<string, { symbol: string; mint: string; decimals: number }> }, symbol: string) {
+  const t = c.tokens[symbol.toUpperCase()] ?? Object.values(c.tokens).find((x) => x.symbol.toUpperCase() === symbol.toUpperCase());
+  if (!t) throw new Error(`unknown token ${symbol}; known: ${Object.keys(c.tokens).join(", ")}`);
+  return t;
+}
+
 export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
   const base = opts.relayUrl.replace(/\/$/, "");
   const secret = opts.sessionKey.trim().startsWith("[") ? Uint8Array.from(JSON.parse(opts.sessionKey)) : fromBase58(opts.sessionKey.trim());
   const key = Keypair.fromSecretKey(secret);
   const wallet = new PublicKey(opts.wallet);
   const agentId = Uint8Array.from(Buffer.from(opts.agentId.replace(/^0x/, ""), "hex"));
-  type Cfg = { tokens: Record<string, { symbol: string; mint: string; decimals: number }> };
+  type Cfg = { tokens: Record<string, { symbol: string; mint: string; decimals: number }>; dex: { program: string } | null };
   let cfg: Cfg | null = null;
 
   async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -74,15 +86,13 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
   /** Pay `amount` (whole tokens, e.g. "12.5") of `symbol` to a person's Solana address. `intent` is the real reason. */
   async function transfer(symbol: string, to: string, amount: string, intent: string): Promise<SolanaOpResult> {
     const c = await config();
-    const t = c.tokens[symbol.toUpperCase()] ?? Object.values(c.tokens).find((x) => x.symbol.toUpperCase() === symbol.toUpperCase());
-    if (!t) throw new Error(`unknown token ${symbol}; known: ${Object.keys(c.tokens).join(", ")}`);
+    const t = tokenOf(c, symbol);
     const st = await status();
     if (!st.exists) throw new Error("Killswitch: this agent has no permission on the wallet");
     const mint = new PublicKey(t.mint);
     const person = new PublicKey(to);
     const ata = getAssociatedTokenAddressSync(mint, person, true);
-    const [whole, frac = ""] = amount.split(".");
-    const raw = BigInt(whole || "0") * 10n ** BigInt(t.decimals) + BigInt((frac + "0".repeat(t.decimals)).slice(0, t.decimals) || "0");
+    const raw = toRaw(amount, t.decimals);
     const nonce = BigInt(st.nonce);
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 1800);
     const msg = opMessage({ wallet, agentId, mint, to: ata, amount: raw, nonce, deadline });
@@ -92,6 +102,40 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
       body: JSON.stringify({
         wallet: wallet.toBase58(), agentId: Buffer.from(agentId).toString("hex"), mint: t.mint, to: ata.toBase58(), toOwner: person.toBase58(),
         amount: raw.toString(), nonce: nonce.toString(), deadline: deadline.toString(), signature, intent,
+      }),
+    });
+  }
+
+  /** What `amount` of `sell` would buy now (whole tokens). */
+  async function quote(sell: string, buy: string, amount: string) {
+    const c = await config();
+    const [s, b] = [tokenOf(c, sell), tokenOf(c, buy)];
+    const q = await api<{ out: string; text: string }>(`/v1/sol/quote?sell=${s.mint}&buy=${b.mint}&amountIn=${toRaw(amount, s.decimals)}`);
+    return { out: (Number(q.out) / 10 ** b.decimals).toString(), outRaw: BigInt(q.out), text: q.text };
+  }
+
+  /** Swap `amount` of `sell` for `buy` (whole tokens), accepting at most `maxSlippagePct` less than the price now.
+   *  Only if the owner gave this agent swap permission (trading or auto-buy). `intent` is the real reason. */
+  async function swap(sell: string, buy: string, amount: string, intent: string, maxSlippagePct = 1): Promise<SolanaOpResult> {
+    const c = await config();
+    if (!c.dex) throw new Error("Killswitch: swaps aren't available on this network yet");
+    const [s, b] = [tokenOf(c, sell), tokenOf(c, buy)];
+    const st = await status();
+    if (!st.exists) throw new Error("Killswitch: this agent has no permission on the wallet");
+    if (!st.swap) throw new Error("Killswitch: this agent may not swap (the owner gave it payments only)");
+    const amountIn = toRaw(amount, s.decimals);
+    const q = await api<{ out: string }>(`/v1/sol/quote?sell=${s.mint}&buy=${b.mint}&amountIn=${amountIn}`);
+    const slip = BigInt(Math.round(Math.min(Math.max(maxSlippagePct, 0), 50) * 100));
+    const minOut = (BigInt(q.out) * (10_000n - slip)) / 10_000n;
+    const nonce = BigInt(st.nonce);
+    const deadline = BigInt(Math.floor(Date.now() / 1000) + 1800);
+    const msg = swapMessage({ wallet, agentId, sell: new PublicKey(s.mint), buy: new PublicKey(b.mint), amountIn, minOut, dex: new PublicKey(c.dex.program), nonce, deadline });
+    const signature = Buffer.from(signOp(key.secretKey, msg)).toString("hex");
+    return api<SolanaOpResult>("/v1/sol/swaps", {
+      method: "POST",
+      body: JSON.stringify({
+        wallet: wallet.toBase58(), agentId: Buffer.from(agentId).toString("hex"), sell: s.mint, buy: b.mint, amountIn: amountIn.toString(),
+        minOut: minOut.toString(), nonce: nonce.toString(), deadline: deadline.toString(), signature, intent,
       }),
     });
   }
@@ -107,7 +151,7 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
     return api<any>(`/v1/sol/ops/${id}`);
   }
 
-  return { address: key.publicKey.toBase58(), status, balances, transfer, waitForDecision };
+  return { address: key.publicKey.toBase58(), status, balances, transfer, quote, swap, waitForDecision };
 }
 
 export type KillswitchSolanaAgent = ReturnType<typeof createKillswitchSolanaAgent>;

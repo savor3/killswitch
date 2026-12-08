@@ -32,20 +32,31 @@ CREATE INDEX IF NOT EXISTS sol_ops_wallet ON sol_ops(wallet, created_at);
 CREATE INDEX IF NOT EXISTS sol_ops_agent ON sol_ops(wallet, agent_id, created_at);
 CREATE TABLE IF NOT EXISTS sol_recipients (wallet TEXT NOT NULL, address TEXT NOT NULL, first_seen INTEGER NOT NULL, PRIMARY KEY (wallet, address));
 `);
+// swaps (added later, in place): kind = transfer | swap; for a swap, mint is what it sells, out_mint what it buys
+{
+  const cols = (db.prepare(`PRAGMA table_info(sol_ops)`).all() as { name: string }[]).map((c) => c.name);
+  for (const [c, t] of [["kind", "TEXT NOT NULL DEFAULT 'transfer'"], ["out_mint", "TEXT"], ["min_out", "TEXT"], ["quote_out", "TEXT"], ["got", "TEXT"]] as const) {
+    if (!cols.includes(c)) db.exec(`ALTER TABLE sol_ops ADD COLUMN ${c} ${t}`);
+  }
+}
 
 export type SolOpRow = {
   id: string; wallet: string; agent_id: string; nonce: number; mint: string; recipient: string; recipient_owner: string | null;
   amount: string; deadline: number; signature: string | null; intent: string | null; source: string; status: string; verdict: string | null;
   score: number; reasons: string; summary: string | null; cosigned: number; llm: string | null; tx: string | null; error: string | null;
   created_at: number; updated_at: number;
+  kind: string; out_mint: string | null; min_out: string | null; quote_out: string | null; got: string | null;
 };
 
-export function insertOp(op: Omit<SolOpRow, "created_at" | "updated_at" | "score" | "reasons" | "cosigned" | "verdict" | "llm" | "tx" | "error">) {
+type NewOp = Omit<SolOpRow, "created_at" | "updated_at" | "score" | "reasons" | "cosigned" | "verdict" | "llm" | "tx" | "error" | "kind" | "out_mint" | "min_out" | "quote_out" | "got">
+  & Partial<Pick<SolOpRow, "kind" | "out_mint" | "min_out" | "quote_out">>;
+export function insertOp(op: NewOp) {
   const t = now();
   db.prepare(
-    `INSERT INTO sol_ops (id, wallet, agent_id, nonce, mint, recipient, recipient_owner, amount, deadline, signature, intent, source, status, summary, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(op.id, op.wallet, op.agent_id, op.nonce, op.mint, op.recipient, op.recipient_owner, op.amount, op.deadline, op.signature, op.intent, op.source, op.status, op.summary, t, t);
+    `INSERT INTO sol_ops (id, wallet, agent_id, nonce, mint, recipient, recipient_owner, amount, deadline, signature, intent, source, status, summary, kind, out_mint, min_out, quote_out, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(op.id, op.wallet, op.agent_id, op.nonce, op.mint, op.recipient, op.recipient_owner, op.amount, op.deadline, op.signature, op.intent, op.source, op.status, op.summary,
+    op.kind ?? "transfer", op.out_mint ?? null, op.min_out ?? null, op.quote_out ?? null, t, t);
 }
 
 export function updateOp(id: string, patch: Partial<SolOpRow>) {
