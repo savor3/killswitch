@@ -28,11 +28,14 @@
     "game:pack": "node scripts/build-game-package.mjs && cd packages/game && npm pack"
   },
   "dependencies": {
+    "@anchor-lang/core": "^1.2.2",
     "@anthropic-ai/sdk": "^1.12.0",
     "@base-org/account": "^2.6.0",
     "@hono/node-server": "^2.1.11",
     "@metamask/smart-accounts-kit": "^2.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "@solana/spl-token": "^0.4.15",
+    "@solana/web3.js": "^1.99.0",
     "hono": "^4.13.19",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
