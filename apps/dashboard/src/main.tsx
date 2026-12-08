@@ -14,6 +14,13 @@ if (localStorage.getItem("ks.network") === "solana") {
   import("./solana/polyfill").then(() => import("./solana/app")).then(({ SolanaApp }) => root.render(<SolanaApp />));
 } else {
   root.render(<App />);
+  // adding #solana to the address switches at once (a change of hash alone doesn't reload the page)
+  addEventListener("hashchange", () => {
+    if (location.hash === "#solana") {
+      localStorage.setItem("ks.network", "solana");
+      location.reload();
+    }
+  });
 }
 
 // installable, with its shell kept for offline; registered beside the app (at /app/ on the site), so it only

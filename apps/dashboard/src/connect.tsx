@@ -180,6 +180,12 @@ export function ConnectStep({ cfg, onConnect, onDev }: {
         Connecting shares your wallet's public address, nothing else. Your keys never leave your wallet, and nobody
         will ask for your recovery phrase.
       </p>
+      <p className="muted wl-note">
+        On Solana?{" "}
+        <button type="button" className="link" onClick={() => { localStorage.setItem("ks.network", "solana"); location.hash = "solana"; location.reload(); }}>
+          Use Killswitch on Solana (devnet) with Phantom →
+        </button>
+      </p>
     </>
   );
 }
