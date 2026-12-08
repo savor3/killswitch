@@ -1,0 +1,134 @@
+// The Solana part of the relay, under /v1/sol: config, wallets and agents, agents' payments through the guardian, the
+// owner's decision on held payments, a testnet faucet, and a watcher that pauses an agent whose key was used around
+// the relay. Mounted only when KS_SOLANA_DEPLOYMENT is set.
+import type { Hono } from "hono";
+import anchor from "@anchor-lang/core";
+import { PublicKey } from "@solana/web3.js";
+import { ClientError } from "../guardian.js";
+import * as sol from "./chain.js";
+import * as guard from "./guardian.js";
+import * as store from "./store.js";
+
+const send = (c: any, v: unknown, status = 200) =>
+  c.body(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x instanceof PublicKey ? x.toBase58() : x)), status, { "content-type": "application/json" });
+const key = (v: string, what = "address") => {
+  const p = sol.pk(v);
+  if (!p) throw new ClientError(`${what} is not a Solana address`);
+  return p;
+};
+
+function agentJson(a: sol.SolAgent, epoch: bigint) {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    id: Buffer.from(a.agentId).toString("hex"), address: a.address.toBase58(), label: a.label, sessionKey: a.sessionKey.toBase58(),
+    validUntil: a.validUntil, nonce: a.nonce.toString(), paused: a.paused, exists: a.exists, killed: a.exists && a.epoch !== epoch,
+    expired: a.exists && now > a.validUntil, active: a.exists && !a.paused && a.epoch === epoch && now <= a.validUntil,
+    limits: a.limits.map((l) => ({
+      mint: l.mint.toBase58(), symbol: sol.tokenByMint(l.mint)?.symbol ?? "?", decimals: sol.tokenByMint(l.mint)?.decimals ?? 0,
+      maxPerPeriod: l.maxPerPeriod.toString(), cosignAbove: l.cosignAbove.toString(), period: l.period, remaining: sol.remaining(l).toString(),
+      text: `${sol.fmt(l.mint, l.maxPerPeriod - sol.remaining(l))} of ${sol.fmt(l.mint, l.maxPerPeriod)}`,
+    })),
+  };
+}
+const opJson = (o: store.SolOpRow) => ({ ...o, reasons: JSON.parse(o.reasons), llm: o.llm ? JSON.parse(o.llm) : null });
+
+export function mountSolana(app: Hono) {
+  app.get("/v1/sol/config", (c) =>
+    send(c, {
+      cluster: sol.solDep.cluster, programId: sol.program.programId.toBase58(), rpc: sol.solDep.rpc, tokens: sol.solDep.tokens,
+      guardian: sol.guardian.publicKey.toBase58(), relayer: sol.relayer.publicKey.toBase58(),
+    }),
+  );
+
+  app.get("/v1/sol/wallets", async (c) => send(c, { wallets: (await sol.listWallets(key(c.req.query("owner") ?? "", "owner"))).map((w) => w.toBase58()) }));
+
+  app.get("/v1/sol/wallets/:wallet", async (c) => {
+    const w = await sol.readWallet(key(c.req.param("wallet"), "wallet"));
+    if (!w) throw new ClientError("not a Killswitch wallet on Solana");
+    const agents = await sol.listAgents(w.address);
+    return send(c, {
+      address: w.address.toBase58(), owner: w.owner.toBase58(), guardian: w.guardian.toBase58(), epoch: w.epoch.toString(),
+      vault: sol.vaultAta(w.address, new PublicKey(Object.values(sol.solDep.tokens)[0].mint)).toBase58(),
+      balances: await sol.balances(w.address), agents: agents.map((a) => agentJson(a, w.epoch)),
+    });
+  });
+
+  app.get("/v1/sol/wallets/:wallet/agents/:id", async (c) => {
+    const w = key(c.req.param("wallet"), "wallet");
+    const wallet = await sol.readWallet(w);
+    const id = c.req.param("id");
+    if (!wallet || !/^[0-9a-fA-F]{64}$/.test(id)) throw new ClientError("unknown wallet or agent");
+    const a = await sol.readAgent(w, Uint8Array.from(Buffer.from(id, "hex")));
+    return send(c, a ? agentJson(a, wallet.epoch) : { exists: false });
+  });
+
+  app.get("/v1/sol/wallets/:wallet/ops", (c) => send(c, { ops: store.opsOf(key(c.req.param("wallet"), "wallet").toBase58()).map(opJson) }));
+
+  app.post("/v1/sol/ops", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (!body) throw new ClientError("expected JSON");
+    return send(c, await guard.submit(body));
+  });
+
+  app.get("/v1/sol/ops/:id", (c) => {
+    const o = store.getOp(c.req.param("id"));
+    if (!o) throw new ClientError("unknown op");
+    return send(c, opJson(o));
+  });
+
+  app.post("/v1/sol/ops/:id/decision", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    if (typeof body.approve !== "boolean" || !body.signature) throw new ClientError("approve (true/false) and signature are required");
+    return send(c, await guard.decide(c.req.param("id"), body.approve, String(body.signature)));
+  });
+
+  // testnet only: 1,000 of a faucet token into a wallet's vault, once per wallet per day
+  const fauceted = new Map<string, number>();
+  app.post("/v1/sol/faucet", async (c) => {
+    if (sol.solDep.cluster === "mainnet-beta") throw new ClientError("no faucet on mainnet");
+    const body = await c.req.json().catch(() => ({}));
+    const w = key(String(body.wallet ?? ""), "wallet");
+    if (!(await sol.readWallet(w))) throw new ClientError("not a Killswitch wallet on Solana");
+    const t = Object.values(sol.solDep.tokens).find((x) => x.faucet && (!body.token || x.symbol === body.token));
+    if (!t) throw new ClientError("no faucet token");
+    const last = fauceted.get(w.toBase58()) ?? 0;
+    if (last > Date.now() - 86_400_000) throw new ClientError("already sent test tokens to this wallet in the last 24 hours");
+    fauceted.set(w.toBase58(), Date.now());
+    const tx = await sol.faucet(w, t, 1_000n * 10n ** BigInt(t.decimals));
+    return send(c, { sent: `1,000 ${t.symbol}`, tx });
+  });
+
+  startWatcher();
+  console.log(`[solana] relay on ${sol.solDep.cluster} · program ${sol.program.programId.toBase58()} · guardian ${sol.guardian.publicKey.toBase58()}`);
+}
+
+/** Agent payments that didn't come through this relay (someone used an agent's key directly): pause that agent. */
+function startWatcher() {
+  const parser = new anchor.EventParser(sol.program.programId, new anchor.BorshCoder(sol.program.idl as any));
+  sol.conn.onLogs(sol.program.programId, (l) => {
+    handle(l).catch((e) => console.error("[solana][watcher] failed to review", l.signature, e?.message ?? e));
+  }, "confirmed");
+
+  async function handle(l: { err: unknown; logs: string[]; signature: string }) {
+    if (l.err) return;
+    for (const ev of parser.parseLogs(l.logs)) {
+      if (ev.name.toLowerCase() !== "agentpaid") continue;
+      const d = ev.data as any;
+      if ((d.submitter as PublicKey).equals(sol.relayer.publicKey)) continue; // ours
+      const wallet = d.wallet as PublicKey;
+      const agentId = Uint8Array.from(d.agentId);
+      const agent = await sol.readAgent(wallet, agentId);
+      console.log(`[solana][watcher] bypass on ${sol.short(wallet)} agent ${Buffer.from(agentId).toString("hex").slice(0, 8)} tx ${l.signature}`);
+      store.insertOp({
+        id: `bypass-${l.signature}`, wallet: wallet.toBase58(), agent_id: Buffer.from(agentId).toString("hex"), nonce: Number(d.nonce.toString()),
+        mint: (d.mint as PublicKey).toBase58(), recipient: (d.to as PublicKey).toBase58(), recipient_owner: null, amount: d.amount.toString(),
+        deadline: 0, signature: null, intent: null, source: "bypass", status: "rejected",
+        summary: `send ${sol.fmt(d.mint, BigInt(d.amount.toString()))} around the relay`,
+      });
+      if (agent && agent.exists && !agent.paused) {
+        await sol.guardianPause(wallet, agent.address).catch((e) => console.error("[solana][watcher] pause failed", e?.message));
+        store.updateOp(`bypass-${l.signature}`, { verdict: "reject", reasons: JSON.stringify(["submitted directly on-chain, bypassing the Killswitch relay: agent paused"]) });
+      }
+    }
+  }
+}

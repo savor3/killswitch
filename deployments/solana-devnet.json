@@ -1,0 +1,13 @@
+{
+  "cluster": "devnet",
+  "rpc": "https://api.devnet.solana.com",
+  "programId": "2XD6xabuMTXWXv6YSiJYVGf9EJiQRQCKEhq4UaTHJxf7",
+  "tokens": {
+    "USDC": {
+      "symbol": "USDC",
+      "mint": "2wW9C9fpEGzb6xDgX4HCjE4inr6qoV4q9DJ4WnPw1Mtp",
+      "decimals": 6,
+      "faucet": true
+    }
+  }
+}

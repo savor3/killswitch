@@ -1,0 +1,214 @@
+// The guardian for Solana agent payments, the same way as on Base: check the agent's signature, simulate against the
+// program, score with the rules, ask the AI review in the grey zone, then pay (co-signing above the agent's line), hold
+// for the owner, or reject and pause the agent on-chain. The program enforces the hard limits whatever happens here.
+import { randomUUID } from "node:crypto";
+import { readFileSync, existsSync } from "node:fs";
+import { PublicKey } from "@solana/web3.js";
+import { ed25519 } from "@noble/curves/ed25519";
+import { opMessage } from "../../../shared/solana.js";
+import { review, llmEnabled, type LlmReview } from "../llm.js";
+import { ClientError } from "../guardian.js";
+import * as sol from "./chain.js";
+import * as store from "./store.js";
+
+const BLOCKLIST: Set<string> = new Set(
+  existsSync("data/solana-blocklist.json") ? (JSON.parse(readFileSync("data/solana-blocklist.json", "utf8")) as string[]) : [],
+);
+
+export type SolSubmitInput = {
+  wallet: string; agentId: string; mint: string; to: string; amount: string; nonce: string | number; deadline: string | number;
+  signature: string; intent?: string | null;
+};
+export type SolResult = {
+  id: string; status: string; verdict: string; reasons: string[]; tx?: string; paused?: boolean; llm?: LlmReview | null; remaining?: Record<string, string>;
+};
+type Signal = { points: number; text: string };
+
+/** A signature as hex (128 chars) or base58 (what Solana wallets and tools usually give). */
+function sigBytes(s: string): Uint8Array {
+  if (/^(0x)?[0-9a-fA-F]{128}$/.test(s)) return Uint8Array.from(Buffer.from(s.replace(/^0x/, ""), "hex"));
+  try {
+    const b = sol.bs58.decode(s);
+    if (b.length === 64) return Uint8Array.from(b);
+  } catch {}
+  throw new ClientError("signature must be 64 bytes, hex or base58");
+}
+const agentIdBytes = (s: string) => {
+  if (!/^(0x)?[0-9a-fA-F]{64}$/.test(s)) throw new ClientError("agentId must be 32 bytes in hex");
+  return Uint8Array.from(Buffer.from(s.replace(/^0x/, ""), "hex"));
+};
+const need = (v: string, what: string) => {
+  const p = sol.pk(v);
+  if (!p) throw new ClientError(`${what} is not a Solana address`);
+  return p;
+};
+
+function templateText(a: sol.SolAgent) {
+  const caps = a.limits.map((l) => `${sol.fmt(l.mint, l.maxPerPeriod)} per ${Math.round(l.period / 3600)}h (guardian co-signs above ${sol.fmt(l.mint, l.cosignAbove)})`);
+  return `"${a.label}": may pay ${a.limits.map((l) => sol.tokenByMint(l.mint)?.symbol ?? sol.short(l.mint)).join(", ")}; caps ${caps.join(", ")}`;
+}
+
+async function remainingOf(wallet: PublicKey, agentId: Uint8Array) {
+  const a = await sol.readAgent(wallet, agentId);
+  const out: Record<string, string> = {};
+  for (const l of a?.limits ?? []) out[sol.tokenByMint(l.mint)?.symbol ?? sol.short(l.mint)] = sol.fmt(l.mint, sol.remaining(l));
+  return out;
+}
+
+async function scoreOp(p: { wallet: sol.SolWallet; agent: sol.SolAgent; agentHex: string; mint: PublicKey; amount: bigint; recipientOwner: PublicKey | null; recipient: PublicKey; intent: string | null; bypass?: boolean }): Promise<Signal[]> {
+  const s: Signal[] = [];
+  const who = (p.recipientOwner ?? p.recipient).toBase58();
+  if (p.bypass) s.push({ points: 40, text: "submitted directly on-chain, bypassing the Killswitch relay" });
+  if (BLOCKLIST.has(who) || BLOCKLIST.has(p.recipient.toBase58())) s.push({ points: 100, text: `recipient ${sol.short(who)} is on the scam/drainer blocklist` });
+  else if (who !== p.wallet.owner.toBase58() && !store.isKnownRecipient(p.wallet.address.toBase58(), who)) {
+    s.push({ points: 30, text: `first payment to new address ${sol.short(who)}` });
+  }
+  const l = p.agent.limits.find((x) => x.mint.equals(p.mint));
+  if (l) {
+    const left = sol.remaining(l);
+    if (left > 0n && p.amount * 100n >= left * 80n) s.push({ points: 25, text: `uses ${Number((p.amount * 100n) / left)}% of the remaining ${sol.fmt(p.mint, left)} cap` });
+  }
+  const recent = store.recentOps(p.wallet.address.toBase58(), p.agentHex, 600);
+  if (recent.length >= 5) s.push({ points: 20, text: `${recent.length} operations in the last 10 minutes` });
+  if (!p.intent && !p.bypass) s.push({ points: 10, text: "no stated intent" });
+  return s;
+}
+const total = (s: Signal[]) => s.reduce((a, x) => a + x.points, 0);
+
+/** An agent's payment request: checked, scored, then paid, held for the owner, or refused (and the agent paused). */
+export async function submit(input: SolSubmitInput): Promise<SolResult> {
+  const walletKey = need(input.wallet, "wallet");
+  const mint = need(input.mint, "mint");
+  const to = need(input.to, "to");
+  const agentId = agentIdBytes(input.agentId);
+  const agentHex = Buffer.from(agentId).toString("hex");
+  const signature = sigBytes(input.signature);
+  let amount: bigint, nonce: bigint, deadline: bigint;
+  try {
+    [amount, nonce, deadline] = [BigInt(input.amount), BigInt(input.nonce), BigInt(input.deadline)];
+  } catch {
+    throw new ClientError("amount, nonce and deadline must be whole numbers");
+  }
+  if (amount <= 0n) throw new ClientError("amount must be more than zero");
+  const intent = input.intent?.slice(0, 500) ?? null;
+
+  const wallet = await sol.readWallet(walletKey);
+  if (!wallet) throw new ClientError("not a Killswitch wallet on Solana");
+  const agent = await sol.readAgent(walletKey, agentId);
+  if (!agent || !agent.exists) throw new ClientError("agent has no permission on this wallet");
+  // the agent's own signature over exactly this payment, checked before anything is spent on it
+  const msg = opMessage({ wallet: walletKey, agentId, mint, to, amount, nonce, deadline });
+  if (!ed25519.verify(signature, msg, agent.sessionKey.toBytes())) throw new ClientError("bad signature: not this agent's key, or not this payment");
+  if (nonce !== agent.nonce) throw new ClientError(`stale or reused request (nonce ${nonce}, expected ${agent.nonce})`);
+
+  const recipientOwner = await sol.tokenAccountOwner(to);
+  const id = randomUUID();
+  const summary = `send ${sol.fmt(mint, amount)} to ${sol.short(recipientOwner ?? to)}`;
+  store.insertOp({
+    id, wallet: walletKey.toBase58(), agent_id: agentHex, nonce: Number(nonce), mint: mint.toBase58(), recipient: to.toBase58(),
+    recipient_owner: recipientOwner?.toBase58() ?? null, amount: amount.toString(), deadline: Number(deadline), signature: Buffer.from(signature).toString("hex"),
+    intent, source: "relay", status: "pending", summary,
+  });
+  const req: sol.TransferRequest = { wallet: walletKey, agent, mint, to, amount, nonce, deadline, signature };
+  const limit = agent.limits.find((l) => l.mint.equals(mint));
+  const needsCosign = !!limit && amount > limit.cosignAbove;
+
+  // ---- simulate against the program (with the guardian's signature where the line needs it)
+  const sim = await sol.simulate(req, needsCosign);
+  if (!sim.ok) return blocked(id, wallet, agent, amount, mint, recipientOwner ?? to, sim);
+
+  const signals = await scoreOp({ wallet, agent, agentHex, mint, amount, recipientOwner, recipient: to, intent });
+  const score = total(signals);
+  const reasons = signals.map((x) => x.text);
+  store.updateOp(id, { score, reasons: JSON.stringify(reasons) });
+
+  let verdict: "allow" | "hold" | "reject";
+  let llm: LlmReview | null = null;
+  if (score >= 70) verdict = "reject";
+  else if (score >= 30) {
+    const recent = store.recentOps(walletKey.toBase58(), agentHex, 3600).filter((o) => o.id !== id).slice(-6).reverse().map((o) => `${o.summary} [${o.status}]`);
+    llm = await review({ template: templateText(agent), intent, summary, effects: [`-${sol.fmt(mint, amount)}`], signals: reasons, recent });
+    verdict = llm ? llm.verdict : "hold";
+    if (llm) store.updateOp(id, { llm: JSON.stringify(llm) });
+    else reasons.push(llmEnabled() ? "AI review unavailable; held for the owner" : "AI review off; held for the owner");
+  } else verdict = "allow";
+
+  if (verdict === "reject") {
+    const tx = await sol.guardianPause(walletKey, agent.address).catch(() => undefined);
+    store.updateOp(id, { status: "rejected", verdict: "reject", reasons: JSON.stringify(reasons) });
+    console.log(`[solana][guardian] paused "${agent.label}" on ${sol.short(walletKey)}: ${summary} — ${(llm?.reasons ?? reasons).join("; ")}`);
+    return { id, status: "rejected", verdict: "reject", reasons: llm ? [...reasons, ...llm.reasons] : reasons, paused: true, llm, tx };
+  }
+  if (verdict === "hold") {
+    store.updateOp(id, { status: "held", verdict: "hold", reasons: JSON.stringify(reasons) });
+    return { id, status: "held", verdict: "hold", reasons: llm ? [...reasons, ...llm.reasons] : reasons, llm };
+  }
+  return execute(id, req, needsCosign, needsCosign ? "cosign" : "allow", reasons, llm);
+}
+
+async function execute(id: string, req: sol.TransferRequest, cosign: boolean, verdict: string, reasons: string[], llm?: LlmReview | null): Promise<SolResult> {
+  try {
+    const tx = await sol.submitTransfer(req, cosign);
+    const who = (await sol.tokenAccountOwner(req.to)) ?? req.to;
+    store.addRecipient(req.wallet.toBase58(), who.toBase58());
+    store.updateOp(id, { status: "confirmed", verdict, cosigned: cosign ? 1 : 0, tx, reasons: JSON.stringify(reasons) });
+    return { id, status: "confirmed", verdict, reasons, tx, llm, remaining: await remainingOf(req.wallet, req.agent.agentId) };
+  } catch (e: any) {
+    store.updateOp(id, { status: "failed", verdict, error: e?.message ?? String(e) });
+    return { id, status: "failed", verdict, reasons: [...reasons, e?.message ?? String(e)] };
+  }
+}
+
+/** Refused by the program in simulation. An attack-shaped attempt (draining to an unknown address) also pauses the agent. */
+async function blocked(id: string, wallet: sol.SolWallet, agent: sol.SolAgent, amount: bigint, mint: PublicKey, who: PublicKey, why: { name: string; human: string }): Promise<SolResult> {
+  const reasons = [`blocked on-chain: ${why.human}`];
+  let pause = false;
+  if (!["AgentIsPaused", "AgentKilled", "PermissionExpired", "UnknownAgent"].includes(why.name)) {
+    const balance = await sol.tokenBalance(sol.vaultAta(wallet.address, mint));
+    const known = who.toBase58() === wallet.owner.toBase58() || store.isKnownRecipient(wallet.address.toBase58(), who.toBase58());
+    if (!known && balance > 0n && amount * 2n >= balance) {
+      pause = true;
+      reasons.push(`drain pattern: tried to send ${Number((amount * 100n) / balance)}% of the wallet's ${sol.tokenByMint(mint)?.symbol ?? "tokens"} to unknown ${sol.short(who)}`);
+    }
+    const recentBlocked = store.recentOps(wallet.address.toBase58(), Buffer.from(agent.agentId).toString("hex"), 600).filter((o) => o.status === "blocked").length;
+    if (recentBlocked >= 3) {
+      pause = true;
+      reasons.push(`${recentBlocked} blocked attempts in 10 minutes`);
+    }
+  }
+  let tx: string | undefined;
+  if (pause && agent.exists && !agent.paused) tx = await sol.guardianPause(wallet.address, agent.address).catch(() => undefined);
+  store.updateOp(id, { status: pause ? "rejected" : "blocked", verdict: pause ? "reject" : "blocked", reasons: JSON.stringify(reasons), error: why.name });
+  return { id, status: pause ? "rejected" : "blocked", verdict: pause ? "reject" : "blocked", reasons, paused: pause, tx };
+}
+
+/** The owner approves or denies a held payment, signing "Killswitch: approve|deny operation <id>" with their Solana key. */
+export async function decide(id: string, approve: boolean, ownerSignature: string): Promise<SolResult> {
+  const op = store.getOp(id);
+  if (!op) throw new ClientError("unknown op");
+  if (op.status !== "held") throw new ClientError(`op is ${op.status}, not held`);
+  const walletKey = new PublicKey(op.wallet);
+  const wallet = await sol.readWallet(walletKey);
+  if (!wallet) throw new ClientError("wallet not found");
+  const message = new TextEncoder().encode(`Killswitch: ${approve ? "approve" : "deny"} operation ${id}`);
+  if (!ed25519.verify(sigBytes(ownerSignature), message, wallet.owner.toBytes())) throw new ClientError("signature is not from the wallet owner");
+  const reasons: string[] = JSON.parse(op.reasons);
+  if (!approve) {
+    store.updateOp(id, { status: "denied", reasons: JSON.stringify([...reasons, "denied by owner"]) });
+    return { id, status: "denied", verdict: "hold", reasons };
+  }
+  if (Date.now() / 1000 > op.deadline) {
+    store.updateOp(id, { status: "failed", error: "deadline passed before approval" });
+    throw new ClientError("the request's deadline passed; ask the agent to send it again");
+  }
+  const agent = await sol.readAgent(walletKey, Uint8Array.from(Buffer.from(op.agent_id, "hex")));
+  if (!agent?.exists) throw new ClientError("this agent's permission was revoked; the payment can't run");
+  if (agent.paused) throw new ClientError("this agent is paused; resume it first, then approve");
+  const req: sol.TransferRequest = {
+    wallet: walletKey, agent, mint: new PublicKey(op.mint), to: new PublicKey(op.recipient), amount: BigInt(op.amount), nonce: BigInt(op.nonce),
+    deadline: BigInt(op.deadline), signature: Uint8Array.from(Buffer.from(op.signature!, "hex")),
+  };
+  const limit = agent.limits.find((l) => l.mint.equals(req.mint));
+  const cosign = !!limit && req.amount > limit.cosignAbove;
+  return execute(id, req, cosign, cosign ? "cosign" : "allow", [...reasons, "approved by owner"]);
+}

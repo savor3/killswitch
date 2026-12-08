@@ -229,6 +229,15 @@ app.get("/v1/stream", (c) => {
 
 // The hosted MCP server and its OAuth sign-in (claude.ai, ChatGPT): see remote.ts.
 mountRemote(app);
+// A background failure (an RPC that rate-limits, a dropped connection) is logged; it must never take the relay down.
+process.on("unhandledRejection", (e: any) => console.error("[relay] unhandled rejection:", e?.message ?? e));
+process.on("uncaughtException", (e: any) => console.error("[relay] uncaught exception:", e?.message ?? e));
+
+// Solana (optional): only when a Solana deployment is configured
+if (process.env.KS_SOLANA_DEPLOYMENT) {
+  const { mountSolana } = await import("./solana/routes.js");
+  mountSolana(app);
+}
 
 // Hosted mode: serve the built dashboard from the same origin.
 const staticDir = process.env.KS_STATIC ?? "dist/dashboard";
