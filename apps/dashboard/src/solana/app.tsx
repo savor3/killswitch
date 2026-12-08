@@ -1,84 +1,133 @@
-// Killswitch on Solana (devnet): the owner connects Phantom, creates a protected wallet, adds agents with daily caps,
-// approves held payments, pauses or stops agents, and sees everything the agents tried. The owner's own actions are
-// built here, signed in Phantom and sent by the relay (so the browser needs no Solana connection of its own); agents'
-// payments go through the relay's guardian. Same look and parts as the Base app.
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+// Killswitch on Solana (devnet), with the Base app's look: the side rail, the top bar, Home / Agents / Activity /
+// Settings, the same dialogs and drawers, and the same two-step start (connect, create the protected wallet).
+// The owner signs in Phantom; the relay sends the owner's transactions (the browser needs no Solana connection,
+// and never sees the RPC key) and puts agents' payments through the guardian.
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 // the browser build of Anchor has named exports only (Node gets CommonJS with a default)
 import { AnchorProvider, BN, Program, utils } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { KILLSWITCH_SOLANA_IDL, vaultPda, walletPda } from "../../../../shared/solana";
-import "./solana.css";
+import { Aurora } from "../aurora";
 import { Logo } from "../brand";
-import { Btn, Copy, Empty, HoldButton, St, Toasts, toasts, type Tone } from "../kit";
-import { api } from "../lib";
+import { Btn, Identicon, Px, Sq, St, Toasts, Tween, toasts, useDismiss } from "../kit";
+import { HOME_URL, api } from "../lib";
+import { Skeleton, Steps } from "../pages";
+import { Boot } from "../shell";
+import { Icon, usd } from "../ui";
+import { ActivityPage, AgentsPage, Flows, HomePage, SettingsPage, switchToBase } from "./views";
+import {
+  SOL_EXPLORER, idHex, shortSol, toRaw, units, type Created, type GrantForm, type Page, type Panel, type Pend, type Sheet,
+  type SolAgent, type SolApp, type SolCfg, type SolOp, type SolWallet, type Theme,
+} from "./types";
 
 const bs58 = utils.bytes.bs58;
-
-// ------------------------------------------------------------------ types from the relay
-type SolCfg = { cluster: string; programId: string; rpc: string; guardian: string; relayer: string; tokens: Record<string, { symbol: string; mint: string; decimals: number; faucet?: boolean }> };
-type Limit = { mint: string; symbol: string; decimals: number; maxPerPeriod: string; cosignAbove: string; period: number; remaining: string; text: string };
-type Agent = { id: string; address: string; label: string; sessionKey: string; validUntil: number; nonce: string; paused: boolean; exists: boolean; killed: boolean; expired: boolean; active: boolean; limits: Limit[] };
-type WalletInfo = { address: string; owner: string; guardian: string; epoch: string; vault: string; balances: Record<string, string>; agents: Agent[] };
-type Op = {
-  id: string; agent_id: string; status: string; verdict: string | null; summary: string | null; reasons: string[]; intent: string | null;
-  recipient: string; recipient_owner: string | null; amount: string; mint: string; tx: string | null; source: string; created_at: number;
+const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+const ls = {
+  get: (k: string) => { try { return localStorage.getItem(k) ?? ""; } catch { return ""; } },
+  set: (k: string, v: string) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch { /* private mode */ } },
 };
 
 type Phantom = {
-  publicKey: PublicKey | null; isConnected: boolean;
+  publicKey: PublicKey | null;
   connect(o?: { onlyIfTrusted?: boolean }): Promise<{ publicKey: PublicKey }>;
   disconnect(): Promise<void>;
   signTransaction(tx: Transaction): Promise<Transaction>;
   signMessage(m: Uint8Array, enc?: string): Promise<{ signature: Uint8Array }>;
+  on?(ev: string, f: (...a: any[]) => void): void;
+  off?(ev: string, f: (...a: any[]) => void): void;
 };
 const phantom = (): Phantom | null => {
   const w = window as any;
   return w.phantom?.solana ?? (w.solana?.isPhantom ? w.solana : null);
 };
+/** Phantom hands back its own copy of PublicKey: use ours, so instanceof and equality checks hold. */
+const own = (pk: { toString(): string }) => new PublicKey(pk.toString());
+/** The fee payer had no SOL: Solana says "Simulation failed", or that it found no prior credit. */
+const NO_SOL = "Your Phantom wallet needs a little SOL to pay the network fee. Get free devnet SOL at faucet.solana.com, then try again.";
+const noSol = (e: any) => /simulation failed|no record of a prior credit|insufficient (funds|lamports)/i.test(String(e?.message ?? e));
+const cancelled = (e: any) => /reject|denied|cancel|declin/i.test(String(e?.message ?? e));
 
-const short = (s: string) => `${s.slice(0, 4)}…${s.slice(-4)}`;
-const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
-const units = (raw: string | bigint, decimals: number) => (Number(raw) / 10 ** decimals).toLocaleString("en-US", { maximumFractionDigits: 2 });
-const toRaw = (v: string, decimals: number) => {
-  const [w, f = ""] = v.trim().split(".");
-  return BigInt(w || "0") * 10n ** BigInt(decimals) + BigInt((f + "0".repeat(decimals)).slice(0, decimals) || "0");
+const NAV: { id: Page; label: string; icon: string }[] = [
+  { id: "home", label: "Home", icon: "home" },
+  { id: "agents", label: "Agents", icon: "bot" },
+  { id: "activity", label: "Activity", icon: "activity" },
+  { id: "settings", label: "Settings", icon: "settings" },
+];
+const TITLE: Record<Page, string> = { home: "Home", agents: "Agents", activity: "Activity", settings: "Settings" };
+const pageFromHash = (): Page => {
+  const h = location.hash.slice(1);
+  return (NAV.some((n) => n.id === h) ? h : "home") as Page;
 };
-const ago = (t: number) => {
-  const s = Math.max(0, Math.round((Date.now() - (t < 1e12 ? t * 1000 : t)) / 1000));
-  return s < 60 ? "just now" : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`;
-};
-const explorer = (kind: "tx" | "address", v: string) => `https://explorer.solana.com/${kind}/${v}?cluster=devnet`;
-const ls = { get: (k: string) => localStorage.getItem(k) ?? "", set: (k: string, v: string) => (v ? localStorage.setItem(k, v) : localStorage.removeItem(k)) };
-
-export function switchToBase() {
-  localStorage.setItem("ks.network", "base");
-  location.hash = "";
-  location.reload();
-}
 
 // ------------------------------------------------------------------ the app
 export function SolanaApp() {
   const [cfg, setCfg] = useState<SolCfg | null>(null);
-  const [cfgErr, setCfgErr] = useState("");
+  const [cfgErr, setCfgErr] = useState(false);
   const [owner, setOwner] = useState<PublicKey | null>(null);
+  const [trying, setTrying] = useState(true);
   const [wallets, setWallets] = useState<string[] | null>(null);
-  const [wallet, setWallet] = useState<string>("");
-  const [info, setInfo] = useState<WalletInfo | null>(null);
-  const [ops, setOps] = useState<Op[]>([]);
+  const [wallet, setWalletState] = useState("");
+  const [info, setInfo] = useState<SolWallet | null>(null);
+  const [rawOps, setOps] = useState<SolOp[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
-  const [created, setCreated] = useState<{ label: string; agentId: string; key: string } | null>(null);
+  const [pend, setPend] = useState<Pend | null>(null);
+  const [page, setPage] = useState<Page>(pageFromHash);
+  const [sheet, setSheet] = useState<Sheet | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [gasNote, setGasNote] = useState("");
+  const [theme, setTheme] = useState<Theme>(() => (ls.get("ks.appearance") as Theme) || "light");
 
-  useEffect(() => {
-    api<SolCfg>("/v1/sol/config").then(setCfg, (e) => setCfgErr(String(e.message ?? e)));
+  const loadCfg = useCallback(() => {
+    setCfgErr(false);
+    api<SolCfg>("/v1/sol/config").then(setCfg, () => setCfgErr(true));
   }, []);
+  useEffect(loadCfg, [loadCfg]);
 
   // reconnect quietly if this site is already trusted in Phantom
   useEffect(() => {
     const p = phantom();
-    p?.connect({ onlyIfTrusted: true }).then((r) => setOwner(r.publicKey), () => {});
+    if (!p) {
+      setTrying(false);
+      return;
+    }
+    p.connect({ onlyIfTrusted: true }).then((r) => setOwner(own(r.publicKey)), () => {}).finally(() => setTrying(false));
   }, []);
+  // switching account in Phantom switches here too
+  useEffect(() => {
+    const p = phantom();
+    const on = (pk: PublicKey | null) => {
+      if (pk) setOwner(own(pk));
+    };
+    p?.on?.("accountChanged", on);
+    return () => p?.off?.("accountChanged", on);
+  }, []);
+
+  // pages are in the address (#agents …), like on Base
+  useEffect(() => {
+    const on = () => setPage(pageFromHash());
+    addEventListener("hashchange", on);
+    return () => removeEventListener("hashchange", on);
+  }, []);
+  const go = useCallback((p: Page) => {
+    if (location.hash !== `#${p}`) location.hash = p;
+    setPage(p);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  useEffect(() => {
+    const el = document.documentElement;
+    const mq = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      if (theme === "dark" || (theme === "system" && mq.matches)) el.dataset.theme = "dark";
+      else delete el.dataset.theme;
+    };
+    apply();
+    ls.set("ks.appearance", theme);
+    if (theme !== "system") return;
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, [theme]);
 
   const program = useMemo(() => {
     if (!cfg) return null;
@@ -88,7 +137,14 @@ export function SolanaApp() {
   }, [cfg]);
   const usdc = cfg ? Object.values(cfg.tokens)[0] : null;
 
-  // the owner's wallets; the last one used is opened
+  const setWallet = useCallback((w: string) => {
+    setWalletState(w);
+    setInfo(null);
+    setOps([]);
+    ls.set("ks.sol.wallet", w);
+  }, []);
+
+  // the owner's wallets; the last one used opens
   useEffect(() => {
     if (!owner || !cfg) return;
     setWallets(null);
@@ -96,65 +152,78 @@ export function SolanaApp() {
       setWallets(wallets);
       const last = ls.get("ks.sol.wallet");
       setWallet(wallets.includes(last) ? last : wallets[0] ?? "");
-    }, (e) => toasts.show({ tone: "bad", title: "Couldn't load your wallets", text: e.message }));
+    }, () => setWallets([]));
     // testnet: a little SOL so Phantom can pay the network fees
-    api("/v1/sol/gas", { method: "POST", body: JSON.stringify({ address: owner.toBase58() }) }).catch(() => {});
-  }, [owner, cfg]);
+    setGasNote("");
+    api<{ sent: boolean }>("/v1/sol/gas", { method: "POST", body: JSON.stringify({ address: owner.toBase58() }) }).then(
+      (r) => setGasNote(r.sent ? "We've sent your Phantom a little test SOL for the network fee." : ""),
+      () => setGasNote("We couldn't send test SOL this time (one gift per person a day). If your Phantom has none, get free devnet SOL at faucet.solana.com."),
+    );
+  }, [owner, cfg, setWallet]);
 
   const refresh = useCallback(async () => {
-    if (!wallet) return setInfo(null);
-    const [w, o] = await Promise.all([api<WalletInfo>(`/v1/sol/wallets/${wallet}`), api<{ ops: Op[] }>(`/v1/sol/wallets/${wallet}/ops`)]);
+    if (!wallet) return;
+    const [w, o] = await Promise.all([api<SolWallet>(`/v1/sol/wallets/${wallet}`), api<{ ops: SolOp[] }>(`/v1/sol/wallets/${wallet}/ops`)]);
+    // older relays don't send "used" and "resetsAt": work them out from the cap and what's left
+    const now = Math.floor(Date.now() / 1000);
+    for (const ag of w.agents)
+      for (const l of ag.limits) {
+        l.used ??= (BigInt(l.maxPerPeriod) - BigInt(l.remaining)).toString();
+        l.resetsAt ??= now + l.period;
+      }
     setInfo(w);
     setOps(o.ops);
   }, [wallet]);
   useEffect(() => {
     if (!wallet) return;
-    ls.set("ks.sol.wallet", wallet);
     refresh().catch(() => {});
-    const t = setInterval(() => refresh().catch(() => {}), 5000);
+    const t = setInterval(() => refresh().catch(() => {}), 4000);
     return () => clearInterval(t);
   }, [wallet, refresh]);
+
+  const ops = useMemo(() => rawOps.map((o) => ({ ...o, label: info?.agents.find((a) => a.id === o.agent_id)?.label ?? "Agent" })), [rawOps, info]);
+  const held = useMemo(() => ops.filter((o) => o.status === "held"), [ops]);
 
   // ---- actions
   async function connect() {
     const p = phantom();
-    if (!p) {
-      window.open("https://phantom.com/download", "_blank", "noopener");
-      return;
-    }
-    try {
-      setOwner((await p.connect()).publicKey);
-    } catch (e: any) {
-      toasts.show({ tone: "hold", title: "Not connected", text: e?.message ?? "Phantom didn't connect." });
-    }
+    if (!p) throw new Error("Phantom isn't installed in this browser.");
+    setOwner(own((await p.connect()).publicKey));
   }
-  async function disconnect() {
-    await phantom()?.disconnect().catch(() => {});
-    setOwner(null); setWallets(null); setWallet(""); setInfo(null); setOps([]);
-  }
+  const disconnect = () => {
+    phantom()?.disconnect().catch(() => {});
+    ls.set("ks.sol.wallet", "");
+    setOwner(null); setWallets(null); setWalletState(""); setInfo(null); setOps([]); setSheet(null); setPanel(null);
+    toasts.show({ tone: "ok", title: "Disconnected", text: "Phantom no longer shares its address with Killswitch here." });
+  };
+  const clearPendSoon = () => setTimeout(() => setPend((x) => (x && x.stage !== "work" ? null : x)), 6000);
 
   /** Build, sign in Phantom, send through the relay. */
-  async function run(label: string, ixs: () => Promise<TransactionInstruction[]>, done: string) {
+  async function run(label: string, ixs: () => Promise<TransactionInstruction[]>, done: string, title?: string) {
     const p = phantom();
     if (!p || !owner) return false;
     setBusy(label);
-    const id = toasts.show({ tone: "wait", title: label, text: "Confirm in Phantom.", sticky: true, busy: true });
+    setPend({ stage: "work", step: "Confirm in Phantom" });
     try {
       const list = await ixs();
       const bh = await api<{ blockhash: string; lastValidBlockHeight: number }>("/v1/sol/blockhash");
       const tx = new Transaction({ feePayer: owner, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight }).add(...list);
       const signed = await p.signTransaction(tx);
-      toasts.update(id, { text: "Sending to Solana…" });
+      setPend({ stage: "work", step: "Confirming on Solana" });
       const r = await api<{ tx: string }>("/v1/sol/tx", { method: "POST", body: JSON.stringify({ tx: signed.serialize().toString("base64"), lastValidBlockHeight: bh.lastValidBlockHeight }) });
-      toasts.update(id, { tone: "ok", text: done, sticky: false, busy: false, action: { label: "View", run: () => window.open(explorer("tx", r.tx), "_blank", "noopener") } });
+      setPend(null);
+      toasts.show({ tone: "ok", title, text: done, action: { label: "View", run: () => window.open(SOL_EXPLORER("tx", r.tx), "_blank", "noopener") } });
       await refresh().catch(() => {});
       return true;
     } catch (e: any) {
-      const msg = /reject|denied|cancel/i.test(String(e?.message)) ? "You cancelled it in Phantom." : e?.message ?? String(e);
-      toasts.update(id, { tone: "bad", text: msg, sticky: false, busy: false });
+      const no = cancelled(e);
+      const text = no ? "You closed it in Phantom. Nothing was sent." : noSol(e) ? NO_SOL : e?.message ?? String(e);
+      setPend({ stage: no ? "cancelled" : "failed", text });
+      toasts.show({ tone: no ? "off" : "bad", title: no ? "Not signed" : "Didn't go through", text });
       return false;
     } finally {
       setBusy(null);
+      clearPendSoon();
     }
   }
 
@@ -163,10 +232,11 @@ export function SolanaApp() {
     const address = walletPda(owner!, salt).toBase58();
     const ok = await run("Creating your protected wallet", async () => [
       await program!.methods.createWallet([...salt], new PublicKey(cfg!.guardian)).accounts({ owner: owner! } as any).instruction(),
-    ], "Your protected wallet is ready.");
+    ], "Your protected wallet is ready.", "Protected wallet created");
     if (ok) {
       setWallets((w) => [...(w ?? []), address]);
       setWallet(address);
+      go("home");
     }
   }
 
@@ -174,289 +244,478 @@ export function SolanaApp() {
     setBusy("Adding test USDC");
     try {
       const r = await api<{ sent: string }>("/v1/sol/faucet", { method: "POST", body: JSON.stringify({ wallet }) });
-      toasts.show({ tone: "ok", title: "Test funds added", text: `${r.sent} is in your protected wallet.` });
+      toasts.show({ tone: "ok", title: "Test funds added", text: `${r.sent} is in your protected wallet. It has no value.` });
       await refresh();
     } catch (e: any) {
-      toasts.show({ tone: "hold", title: "Faucet", text: e.message });
+      toasts.show({ tone: "hold", title: "Test funds", text: e.message });
     } finally {
       setBusy(null);
     }
   }
 
-  async function grant(label: string, perDay: string, cosign: string, days: number) {
+  async function grant(f: GrantForm) {
     const key = Keypair.generate();
     const agentId = crypto.getRandomValues(new Uint8Array(32));
     const w = new PublicKey(wallet);
-    const ok = await run("Adding the agent", async () => [
+    const label = f.label.trim();
+    const ok = await run(`Granting ${label}`, async () => [
       await program!.methods
-        .grant([...agentId], label, key.publicKey, new BN(Math.floor(Date.now() / 1000) + days * 86400), [
-          { mint: new PublicKey(usdc!.mint), maxPerPeriod: new BN(toRaw(perDay, usdc!.decimals).toString()), cosignAbove: new BN(toRaw(cosign, usdc!.decimals).toString()), period: new BN(86400) },
+        .grant([...agentId], label, key.publicKey, new BN(Math.floor(Date.now() / 1000) + Number(f.days) * 86400), [
+          { mint: new PublicKey(usdc!.mint), maxPerPeriod: new BN(toRaw(f.cap, usdc!.decimals).toString()), cosignAbove: new BN(toRaw(f.cosign, usdc!.decimals).toString()), period: new BN(86400) },
         ])
         .accounts({ owner: owner!, wallet: w } as any)
         .instruction(),
-    ], `${label} can now spend up to ${perDay} ${usdc!.symbol} a day.`);
+    ], `${label} can spend up to ${f.cap} ${usdc!.symbol} a day.`, "Agent added");
     if (ok) {
-      setAdding(false);
-      setCreated({ label, agentId: hex(agentId), key: bs58.encode(key.secretKey) });
+      const c: Created = { label, agentId: hex(agentId), key: bs58.encode(key.secretKey) };
+      setSheet({ k: "connect", c });
     }
   }
 
-  const agentIx = (name: "pause" | "unpause" | "revoke", a: Agent) => async () => {
-    const accts = name === "pause" ? { signer: owner!, wallet: new PublicKey(wallet), agent: new PublicKey(a.address) } : { owner: owner!, wallet: new PublicKey(wallet), agent: new PublicKey(a.address) };
-    return [await (program!.methods as any)[name]().accounts(accts).instruction()];
+  const BUSY: Record<string, string> = { pause: "Pausing", unpause: "Resuming", revoke: "Removing" };
+  const DONE: Record<string, (l: string) => string> = {
+    pause: (l) => `${l} is paused. It can't spend until you resume it.`,
+    unpause: (l) => `${l} can spend again, inside its limits.`,
+    revoke: (l) => `${l} no longer has access.`,
   };
-  const pause = (a: Agent) => run(`Pausing ${a.label}`, agentIx("pause", a), `${a.label} is paused. It can't spend until you resume it.`);
-  const resume = (a: Agent) => run(`Resuming ${a.label}`, agentIx("unpause", a), `${a.label} can spend again, within its limits.`);
-  const revoke = (a: Agent) => run(`Removing ${a.label}`, agentIx("revoke", a), `${a.label} no longer has access.`);
-  const killAll = () =>
-    run("Stopping every agent", async () => [await program!.methods.killAll().accounts({ owner: owner!, wallet: new PublicKey(wallet) } as any).instruction()], "Every agent is stopped. Their keys no longer work.");
+  const agentTx = (name: "pause" | "unpause" | "revoke", a: SolAgent) =>
+    run(`${BUSY[name]} ${a.label}`, async () => {
+      const w = new PublicKey(wallet);
+      const agent = new PublicKey(a.address);
+      const accts = name === "pause" ? { signer: owner!, wallet: w, agent } : { owner: owner!, wallet: w, agent };
+      return [await (program!.methods as any)[name]().accounts(accts).instruction()];
+    }, DONE[name](a.label));
 
-  async function withdraw(amount: string) {
+  const killAll = async () => {
+    await run("Stopping every agent", async () => [await program!.methods.killAll().accounts({ owner: owner!, wallet: new PublicKey(wallet) } as any).instruction()], "Every agent is stopped. Their keys no longer work.", "Kill switch");
+  };
+
+  const withdraw = (amount: string) => {
     const mint = new PublicKey(usdc!.mint);
     const w = new PublicKey(wallet);
     const to = getAssociatedTokenAddressSync(mint, owner!);
-    return run("Moving funds to your Phantom", async () => [
+    return run(`Moving ${amount} ${usdc!.symbol}`, async () => [
       createAssociatedTokenAccountIdempotentInstruction(owner!, to, owner!, mint),
       await program!.methods
         .ownerWithdraw(new BN(toRaw(amount, usdc!.decimals).toString()))
         .accounts({ owner: owner!, wallet: w, vault: vaultPda(w), mint, from: getAssociatedTokenAddressSync(mint, vaultPda(w), true), to, tokenProgram: TOKEN_PROGRAM_ID } as any)
         .instruction(),
-    ], `${amount} ${usdc!.symbol} is in your Phantom wallet.`);
-  }
-
-  async function decide(op: Op, approve: boolean) {
-    const p = phantom();
-    if (!p) return;
-    setBusy(approve ? "Approving" : "Denying");
-    try {
-      const { signature } = await p.signMessage(new TextEncoder().encode(`Killswitch: ${approve ? "approve" : "deny"} operation ${op.id}`), "utf8");
-      const r = await api<{ status: string; tx?: string }>(`/v1/sol/ops/${op.id}/decision`, { method: "POST", body: JSON.stringify({ approve, signature: hex(signature) }) });
-      toasts.show({ tone: approve ? "ok" : "off", title: approve ? "Approved" : "Denied", text: approve ? `Paid: ${r.status}.` : "Nothing was sent." });
-      await refresh();
-    } catch (e: any) {
-      toasts.show({ tone: "bad", title: "Not done", text: /reject|cancel/i.test(String(e?.message)) ? "You cancelled it in Phantom." : e.message });
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  // ---- screens
-  const body = (): ReactNode => {
-    if (cfgErr) return <Center title="Solana isn't available right now" text={`The relay didn't answer for Solana (${cfgErr}). Try again in a minute, or use Base.`} />;
-    if (!cfg || (owner && wallets === null)) return <Center title="Loading…" text="" />;
-    if (!owner) {
-      return (
-        <Center title="Protect your AI agents' spending on Solana" text="Connect Phantom. You stay the owner: agents get capped, time-limited permissions you can pause or stop any time.">
-          <Btn kind="red" size="lg" arrow="→" onClick={connect}>{phantom() ? "Connect Phantom" : "Install Phantom"}</Btn>
-          <p className="muted" style={{ marginTop: 18, fontSize: 13 }}>
-            This is the Solana <b>devnet</b> (test money). In Phantom, turn on <b>Settings → Developer settings → Testnet mode</b> and pick <b>Solana Devnet</b>.
-          </p>
-        </Center>
-      );
-    }
-    if (!wallet) {
-      return (
-        <Center title="Create your protected wallet" text="Your agents spend from this wallet, never from your Phantom. You decide what goes in, and you can take it out any time.">
-          <Btn kind="red" size="lg" arrow="→" busy={busy} onClick={createWallet}>Create protected wallet</Btn>
-          <p className="muted" style={{ marginTop: 18, fontSize: 13 }}>Network fees on devnet are free: we've sent your Phantom a little test SOL.</p>
-        </Center>
-      );
-    }
-    if (!info) return <Center title="Loading your wallet…" text="" />;
-    return walletPage();
+    ], `${amount} ${usdc!.symbol} is in your Phantom wallet.`, "Withdrawn");
   };
 
-  function walletPage() {
-    const i = info!;
-    const live = i.agents.filter((a) => a.exists && !a.killed);
-    const held = ops.filter((o) => o.status === "held");
-    const balance = units(i.balances[usdc!.symbol] ?? "0", usdc!.decimals);
-    const funded = Number(i.balances[usdc!.symbol] ?? "0") > 0;
-    let tone: Tone = "ok";
-    let headline = "Everything is safe.";
-    if (held.length) { tone = "wait"; headline = `${held.length} payment${held.length > 1 ? "s" : ""} waiting for you.`; }
-    else if (live.some((a) => a.paused)) { tone = "hold"; headline = "An agent is paused."; }
-    return (
-      <>
-        <section className="sec">
-          <div className="sec-h"><h2>Your protected wallet</h2><div className="r"><St s={tone}>{tone === "ok" ? "All clear" : tone === "wait" ? "Needs you" : "Paused"}</St></div></div>
-          <p style={{ fontSize: 20, margin: "4px 0 14px" }}>{headline}</p>
-          <div className="kv"><span className="lbl">Balance</span><div className="v"><b style={{ fontSize: 22 }}>{balance} {usdc!.symbol}</b></div></div>
-          <div className="kv"><span className="lbl">Wallet</span><div className="v"><a className="mono" href={explorer("address", i.address)} target="_blank" rel="noreferrer">{short(i.address)}</a> <Copy text={i.address} /></div></div>
-          <div className="kv"><span className="lbl">Guardian</span><div className="v"><span className="mono">{short(i.guardian)}</span> <span className="muted">Killswitch guardian: can pause agents and co-signs big payments. It can never move your money.</span></div></div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
-            {usdc!.faucet && <Btn kind="ink" size="sm" busy={busy === "Adding test USDC" ? busy : null} disabled={!!busy} onClick={faucet}>Add 1,000 test {usdc!.symbol}</Btn>}
-            <Withdraw disabled={!!busy || !funded} onWithdraw={withdraw} symbol={usdc!.symbol} />
-          </div>
-        </section>
-
-        {held.length > 0 && (
-          <section className="sec">
-            <div className="sec-h"><h2>Needs your approval</h2><div className="r"><span className="st wait">{held.length} waiting</span></div></div>
-            {held.map((o) => (
-              <div key={o.id} className="row op" style={{ alignItems: "flex-start", gap: 12, flexWrap: "wrap" }}>
-                <div className="t" style={{ flex: 1, minWidth: 220 }}>
-                  <b>{agentName(i, o.agent_id)}: {o.summary ?? `send ${units(o.amount, usdc!.decimals)} ${usdc!.symbol}`}</b>
-                  {o.intent && <span className="lbl">Agent says: “{o.intent}”</span>}
-                  {o.reasons.slice(0, 2).map((r, k) => <span key={k} className="lbl">· {r}</span>)}
-                </div>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <Btn kind="ink" size="sm" disabled={!!busy} onClick={() => decide(o, true)}>Approve</Btn>
-                  <Btn kind="line" size="sm" disabled={!!busy} onClick={() => decide(o, false)}>Deny</Btn>
-                </div>
-              </div>
-            ))}
-          </section>
-        )}
-
-        <section className="sec">
-          <div className="sec-h"><h2>Agents</h2><div className="r">{!adding && <Btn kind="ink" size="sm" arrow="+" disabled={!!busy || !funded} onClick={() => setAdding(true)}>Add agent</Btn>}</div></div>
-          {!funded && live.length === 0 && <p className="muted">Add test {usdc!.symbol} first, then add your first agent.</p>}
-          {adding && <NewAgent symbol={usdc!.symbol} busy={busy} onCancel={() => setAdding(false)} onGrant={grant} />}
-          {live.length === 0 && !adding ? (
-            funded && <Empty title="No agents yet" text="Add an agent, then connect it to Claude or your own code." />
-          ) : (
-            <div className="list">
-              {live.slice().reverse().map((a) => (
-                <div key={a.id} className="row ag" style={{ gap: 12, flexWrap: "wrap" }}>
-                  <div className="t" style={{ flex: 1, minWidth: 220 }}>
-                    <b>{a.label}</b>
-                    <span className="lbl">
-                      {a.limits.map((l) => `${units(BigInt(l.maxPerPeriod) - BigInt(l.remaining), l.decimals)} of ${units(l.maxPerPeriod, l.decimals)} ${l.symbol} used today · you co-sign above ${units(l.cosignAbove, l.decimals)}`).join(" · ")}
-                    </span>
-                    <span className="lbl">{a.expired ? "Expired" : `Until ${new Date(a.validUntil * 1000).toLocaleDateString()}`} · key {short(a.sessionKey)}</span>
-                  </div>
-                  <St s={a.paused ? "hold" : a.expired ? "off" : "ok"}>{a.paused ? "Paused" : a.expired ? "Expired" : "Active"}</St>
-                  <div style={{ display: "flex", gap: 8 }}>
-                    {a.paused
-                      ? <Btn kind="ink" size="sm" disabled={!!busy} onClick={() => resume(a)}>Resume</Btn>
-                      : <Btn kind="line" size="sm" disabled={!!busy} onClick={() => pause(a)}>Pause</Btn>}
-                    <Btn kind="ghost" size="sm" disabled={!!busy} onClick={() => revoke(a)}>Remove</Btn>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        <section className="sec">
-          <div className="sec-h"><h2>Activity</h2></div>
-          {ops.length === 0 ? <Empty title="Nothing yet" text="Everything your agents try appears here, live." /> : (
-            <div className="list">
-              {ops.slice(0, 30).map((o) => (
-                <div key={o.id} className="row op" style={{ gap: 12 }}>
-                  <div className="t" style={{ flex: 1 }}>
-                    <b>{agentName(i, o.agent_id)}: {o.summary ?? `send ${units(o.amount, usdc!.decimals)} ${usdc!.symbol} to ${short(o.recipient_owner ?? o.recipient)}`}</b>
-                    {o.reasons.length > 0 && <span className="lbl">{o.reasons[0]}</span>}
-                    <span className="lbl">{ago(o.created_at)}{o.source === "bypass" ? " · sent around Killswitch" : ""}{o.tx ? <> · <a href={explorer("tx", o.tx)} target="_blank" rel="noreferrer">view</a></> : null}</span>
-                  </div>
-                  <St s={opTone(o.status)}>{opLabel(o.status)}</St>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-
-        {live.length > 0 && (
-          <section className="sec">
-            <div className="sec-h"><h2>Kill switch</h2></div>
-            <p className="muted" style={{ marginBottom: 12 }}>Stop every agent at once. Their keys stop working immediately; to use an agent again, add it again.</p>
-            <HoldButton busy={busy === "Stopping every agent" ? busy : null} disabled={!!busy} onDone={killAll}>Hold to stop every agent</HoldButton>
-          </section>
-        )}
-      </>
-    );
+  async function decide(op: SolOp, approve: boolean) {
+    const p = phantom();
+    if (!p) return false;
+    setBusy(`decide-${op.id}`);
+    setPend({ stage: "work", step: "Sign in Phantom" });
+    try {
+      const { signature } = await p.signMessage(new TextEncoder().encode(`Killswitch: ${approve ? "approve" : "deny"} operation ${op.id}`), "utf8");
+      setPend({ stage: "work", step: approve ? "Sending the payment" : "Denying" });
+      const r = await api<{ status: string; tx?: string }>(`/v1/sol/ops/${op.id}/decision`, { method: "POST", body: JSON.stringify({ approve, signature: hex(signature) }) });
+      setPend(null);
+      toasts.show(
+        approve
+          ? { tone: r.status === "confirmed" ? "ok" : "bad", title: r.status === "confirmed" ? "Approved and sent" : "Approved, not sent", text: r.status === "confirmed" ? `${op.label}'s payment went through.` : `It didn't go through (${r.status}).` }
+          : { tone: "off", title: "Denied", text: "Nothing was sent." },
+      );
+      await refresh().catch(() => {});
+      return true;
+    } catch (e: any) {
+      const no = cancelled(e);
+      const text = no ? "You closed it in Phantom. Nothing changed." : e.message;
+      setPend({ stage: no ? "cancelled" : "failed", text });
+      toasts.show({ tone: no ? "off" : "bad", title: "Not done", text });
+      return false;
+    } finally {
+      setBusy(null);
+      clearPendSoon();
+    }
   }
 
+  const guardianPaused = (a: SolAgent) => a.paused && ops.some((o) => o.agent_id === a.id && (o.status === "rejected" || o.source === "bypass"));
+
+  // ---- screens
+  const screen = () => {
+    if (cfgErr) return <Unavailable onRetry={loadCfg} />;
+    if (!cfg || trying || (owner && wallets === null)) return <Boot />;
+    if (!owner || !wallet) return <Start owner={owner} busy={busy} gasNote={gasNote} onConnect={connect} onCreate={createWallet} onDisconnect={disconnect} />;
+
+    const app: SolApp | null = info && usdc
+      ? {
+          cfg, usdc, owner, info, ops, held, busy, pend, wallets: wallets ?? [], wallet, theme,
+          go, ask: setSheet, open: setPanel, decide, agentTx, grant, killAll, withdraw, faucet, createWallet, setWallet, disconnect, setTheme, guardianPaused,
+        }
+      : null;
+    const total = info && usdc ? units(info.balances[usdc.symbol] ?? "0", usdc.decimals) : null;
+    return (
+      <div className="app">
+        <aside className="side">
+          <Aurora kind="rail" />
+          <div className="side-top">
+            <a className="logo" href="#home" onClick={(e) => { e.preventDefault(); go("home"); }} aria-label="Killswitch home">
+              <Logo />
+            </a>
+            <span className="net" title="Solana Devnet. Updates every few seconds.">
+              <i aria-hidden="true" />
+              Solana
+            </span>
+          </div>
+          <WalletSwitch wallets={wallets ?? []} wallet={wallet} setWallet={setWallet} total={total} busy={busy} onCreate={createWallet} />
+          <Nav page={page} go={go} held={held.length} />
+          <div className="side-foot">
+            <Account owner={owner} onDisconnect={disconnect} />
+          </div>
+        </aside>
+        <main className="main">
+          <div className="main-in">
+            <Top page={page} go={go} owner={owner} wallets={wallets ?? []} wallet={wallet} setWallet={setWallet} busy={busy} onCreate={createWallet} onDisconnect={disconnect} />
+            {!app ? <Skeleton /> : (
+              <div className="page" key={page}>
+                {page === "home" && <HomePage app={app} />}
+                {page === "agents" && <AgentsPage app={app} />}
+                {page === "activity" && <ActivityPage app={app} />}
+                {page === "settings" && <SettingsPage app={app} />}
+              </div>
+            )}
+          </div>
+        </main>
+        <Tabs page={page} go={go} held={held.length} />
+        {app && <Flows app={app} sheet={sheet} panel={panel} />}
+      </div>
+    );
+  };
+
   return (
-    <div className="sol-app">
-      <header className="sol-top">
-        <span className="logo"><Logo /></span>
-        <span className="net" title="Solana devnet: test money"><i aria-hidden="true" />Solana Devnet</span>
-        <span style={{ flex: 1 }} />
-        <button type="button" className="link" onClick={switchToBase}>Switch to Base</button>
-        {owner && (
-          <>
-            <span className="mono muted" title={owner.toBase58()}>{short(owner.toBase58())}</span>
-            <button type="button" className="link" onClick={disconnect}>Disconnect</button>
-          </>
-        )}
-      </header>
-      <main className="sol-main">{body()}</main>
-      {created && <AgentKey c={created} wallet={wallet} onClose={() => setCreated(null)} />}
+    <>
+      {screen()}
       <Toasts />
-    </div>
+    </>
   );
 }
 
-// ------------------------------------------------------------------ parts
-const opTone = (s: string): Tone => (s === "confirmed" ? "ok" : s === "held" || s === "pending" ? "wait" : s === "denied" ? "off" : "bad");
-const opLabel = (s: string) => ({ confirmed: "Paid", held: "Waiting for you", pending: "Checking", blocked: "Blocked", rejected: "Stopped", denied: "Denied", failed: "Failed" } as Record<string, string>)[s] ?? s;
-const agentName = (i: WalletInfo, id: string) => i.agents.find((a) => a.id === id)?.label ?? "Agent";
-
-function Center({ title, text, children }: { title: string; text: string; children?: ReactNode }) {
+// ------------------------------------------------------------------ the frame
+function Nav({ page, go, held }: { page: Page; go: (p: Page) => void; held: number }) {
+  const ref = useRef<HTMLElement>(null);
+  const placed = useRef(false);
+  const [at, setAt] = useState<{ y: number; h: number; move: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const el = ref.current?.querySelector<HTMLElement>(`[data-page="${page}"]`);
+    if (!el) return;
+    setAt({ y: el.offsetTop, h: el.offsetHeight, move: placed.current });
+    placed.current = true;
+  }, [page]);
   return (
-    <section className="sol-center">
-      <h1>{title}</h1>
-      {text && <p className="muted">{text}</p>}
-      {children}
-    </section>
+    <nav className="nav" aria-label="Sections" ref={ref}>
+      {at && <span className={`nav-mark ${at.move ? "is-moving" : ""}`} style={{ height: at.h, transform: `translate3d(0, ${at.y}px, 0)` }} aria-hidden="true" />}
+      {NAV.map((n) => (
+        <button key={n.id} type="button" data-page={n.id} className={`nav-i ${page === n.id ? "on" : ""}`} aria-current={page === n.id ? "page" : undefined} onClick={() => go(n.id)}>
+          <Icon name={n.icon} size={17} />
+          {n.label}
+          {n.id === "activity" && held > 0 && <span className="count" aria-label={`${held} waiting for you`}>{held}</span>}
+        </button>
+      ))}
+    </nav>
   );
 }
 
-function NewAgent({ symbol, busy, onCancel, onGrant }: { symbol: string; busy: string | null; onCancel: () => void; onGrant: (label: string, perDay: string, cosign: string, days: number) => void }) {
-  const [label, setLabel] = useState("Payments bot");
-  const [perDay, setPerDay] = useState("50");
-  const [cosign, setCosign] = useState("20");
-  const [days, setDays] = useState("30");
-  const bad = !label.trim() || !(Number(perDay) > 0) || !(Number(cosign) >= 0) || !(Number(days) >= 1) || label.length > 32;
+function Tabs({ page, go, held }: { page: Page; go: (p: Page) => void; held: number }) {
   return (
-    <div className="sol-form">
-      <label className="field"><span className="lbl">Name</span><span className="input"><input value={label} maxLength={32} onChange={(e) => setLabel(e.target.value)} /></span></label>
-      <label className="field"><span className="lbl">Can spend per day</span><span className="input"><input inputMode="decimal" value={perDay} onChange={(e) => setPerDay(e.target.value)} /><span className="affix">{symbol}</span></span></label>
-      <label className="field"><span className="lbl">Guardian co-signs single payments above</span><span className="input"><input inputMode="decimal" value={cosign} onChange={(e) => setCosign(e.target.value)} /><span className="affix">{symbol}</span></span></label>
-      <label className="field"><span className="lbl">Access lasts</span><span className="input"><input inputMode="numeric" value={days} onChange={(e) => setDays(e.target.value)} /><span className="affix">days</span></span></label>
-      <div style={{ display: "flex", gap: 8 }}>
-        <Btn kind="red" size="sm" arrow="→" busy={busy === "Adding the agent" ? busy : null} disabled={bad || !!busy} onClick={() => onGrant(label.trim(), perDay, cosign, Math.floor(Number(days)))}>Add agent</Btn>
-        <Btn kind="ghost" size="sm" disabled={!!busy} onClick={onCancel}>Cancel</Btn>
-      </div>
-    </div>
+    <nav className="tabs" aria-label="Sections">
+      {NAV.map((n) => (
+        <button key={n.id} type="button" className={`tab ${page === n.id ? "on" : ""}`} aria-current={page === n.id ? "page" : undefined} onClick={() => go(n.id)}>
+          <Icon name={n.icon} size={20} />
+          {n.label}
+          {n.id === "activity" && held > 0 && <span className="count">{held}</span>}
+        </button>
+      ))}
+    </nav>
   );
 }
 
-function Withdraw({ disabled, symbol, onWithdraw }: { disabled: boolean; symbol: string; onWithdraw: (amount: string) => Promise<boolean> }) {
+function Account({ owner, onDisconnect }: { owner: PublicKey; onDisconnect: () => void }) {
   const [open, setOpen] = useState(false);
-  const [amount, setAmount] = useState("");
-  if (!open) return <Btn kind="line" size="sm" disabled={disabled} onClick={() => setOpen(true)}>Withdraw to Phantom</Btn>;
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, open, () => setOpen(false));
+  const a = owner.toBase58();
   return (
-    <span style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
-      <span className="input" style={{ width: 150 }}><input inputMode="decimal" placeholder="Amount" value={amount} onChange={(e) => setAmount(e.target.value)} /><span className="affix">{symbol}</span></span>
-      <Btn kind="ink" size="sm" disabled={!(Number(amount) > 0)} onClick={async () => { if (await onWithdraw(amount)) { setOpen(false); setAmount(""); } }}>Withdraw</Btn>
-      <Btn kind="ghost" size="sm" onClick={() => setOpen(false)}>Cancel</Btn>
-    </span>
+    <div className="acct" ref={ref}>
+      {open && (
+        <div className="menu up" role="menu" aria-label="Your wallet">
+          <OwnerItems owner={owner} close={() => setOpen(false)} onDisconnect={onDisconnect} />
+        </div>
+      )}
+      <button type="button" className="acct-btn" aria-haspopup="menu" aria-expanded={open} title={a} onClick={() => setOpen(!open)}>
+        <Identicon address={idHex(a)} size={32} />
+        <span className="acct-t">
+          <b>{shortSol(a)}</b>
+          <span>Phantom</span>
+        </span>
+        <Icon name="updown" size={15} />
+      </button>
+    </div>
   );
 }
 
-/** Shown once, right after an agent is added: the settings to give the AI. The key isn't stored anywhere else. */
-function AgentKey({ c, wallet, onClose }: { c: { label: string; agentId: string; key: string }; wallet: string; onClose: () => void }) {
-  const relay = location.origin;
-  const isWin = /Windows/i.test(navigator.userAgent);
-  const slug = c.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24) || "agent";
-  const name = `killswitch-sol-${slug}-${c.agentId.slice(0, 4)}`;
-  const env: [string, string][] = [["KS_CHAIN", "solana"], ["KS_RELAY", relay], ["KS_SOL_WALLET", wallet], ["KS_SOL_AGENT_ID", c.agentId], ["KS_SOL_SESSION_KEY", c.key]];
-  const claude = `claude mcp add ${name} --scope user ${env.map(([k, v]) => `-e ${k}=${v}`).join(" ")} -- ${isWin ? "cmd /c npx" : "npx"} -y killswitch-wallet-mcp@latest`;
-  const envText = env.map(([k, v]) => `${k}=${v}`).join("\n");
+function OwnerItems({ owner, head, close, onDisconnect }: { owner: PublicKey; head?: boolean; close: () => void; onDisconnect: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const a = owner.toBase58();
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1400);
+    return () => clearTimeout(t);
+  }, [copied]);
   return (
-    <div className="sol-modal" role="dialog" aria-label="Connect your agent">
-      <div className="sol-modal-in">
-        <h2>Connect “{c.label}”</h2>
-        <p className="muted">Give these settings to your AI. <b>The key is shown only now</b>: Killswitch doesn't keep it. Anyone with it can spend only within this agent's limits, and you can pause or remove it any time.</p>
-        <div className="sec-h" style={{ marginTop: 16 }}><h2 style={{ fontSize: 14 }}>Claude Code</h2><div className="r"><Copy text={claude} label="Copy command" /></div></div>
-        <pre className="sol-code">{claude}</pre>
-        <div className="sec-h" style={{ marginTop: 16 }}><h2 style={{ fontSize: 14 }}>Settings (any MCP app or your own code)</h2><div className="r"><Copy text={envText} label="Copy settings" /></div></div>
-        <pre className="sol-code">{envText}</pre>
-        <div style={{ marginTop: 16 }}><Btn kind="ink" arrow="✓" onClick={onClose}>I've saved it</Btn></div>
+    <>
+      {head && (
+        <div className="menu-h">
+          <Identicon address={idHex(a)} size={28} />
+          <span>
+            <b>{shortSol(a)}</b>
+            <span>Phantom · Solana Devnet</span>
+          </span>
+        </div>
+      )}
+      <button type="button" role="menuitem" className="menu-i add" onClick={() => navigator.clipboard?.writeText(a).then(() => setCopied(true), () => {})}>
+        <Icon name={copied ? "check" : "copy"} size={15} /> {copied ? "Copied" : "Copy address"}
+      </button>
+      <a role="menuitem" className="menu-i add" href={SOL_EXPLORER("address", a)} target="_blank" rel="noopener noreferrer" onClick={close}>
+        <Icon name="external" size={15} /> View on explorer
+      </a>
+      <button type="button" role="menuitem" className="menu-i add" onClick={() => { close(); switchToBase(); }}>
+        <Icon name="globe" size={15} /> Switch to Base
+      </button>
+      <a role="menuitem" className="menu-i add" href={HOME_URL}>
+        <Icon name="globe" size={15} /> Killswitch website
+      </a>
+      <div className="menu-sep" />
+      <button type="button" role="menuitem" className="menu-i add bad" onClick={() => { close(); onDisconnect(); }}>
+        <Icon name="power" size={15} /> Disconnect
+      </button>
+    </>
+  );
+}
+
+function WalletSwitch({ wallets, wallet, setWallet, busy, onCreate, total, compact, extra }: {
+  wallets: string[]; wallet: string; setWallet: (w: string) => void; busy: string | null; onCreate: () => void;
+  total?: number | null; compact?: boolean; extra?: (close: () => void) => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useDismiss(ref, open, () => setOpen(false));
+  const i = wallets.indexOf(wallet);
+  return (
+    <div className={`wsw ${compact ? "compact" : ""}`} ref={ref}>
+      {compact ? (
+        <button type="button" className="wsw-chip" aria-haspopup="menu" aria-expanded={open} aria-label={`Protected wallet ${shortSol(wallet)}`} onClick={() => setOpen(!open)}>
+          <Sq s="ok" />
+          <b>{shortSol(wallet)}</b>
+          <Icon name="down" size={14} />
+        </button>
+      ) : (
+        <button type="button" className="wsw-btn" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <span className="lbl">Protected wallet</span>
+          <span className="wsw-r">
+            {wallets.length > 1 && <span className="wsw-n" aria-label={`wallet ${i + 1} of ${wallets.length}`}>{i + 1}/{wallets.length}</span>}
+            <Icon name="down" size={16} />
+          </span>
+          <b className="wsw-bal">{total == null ? <span className="wsw-skel" /> : <Tween value={total} format={(n) => usd(n)} />}</b>
+          <span className="wsw-a" title={wallet}>{shortSol(wallet)}</span>
+        </button>
+      )}
+      {open && (
+        <div className="menu" role="menu">
+          {wallets.map((a, k) => (
+            <button key={a} type="button" role="menuitemradio" aria-checked={a === wallet} className={`menu-i ${a === wallet ? "on" : ""}`} onClick={() => { setWallet(a); setOpen(false); }}>
+              <Sq s="ok" />
+              {shortSol(a)}
+              <span className="k">Wallet {k + 1}</span>
+            </button>
+          ))}
+          <div className="menu-sep" />
+          <button type="button" role="menuitem" className="menu-i add" disabled={!!busy} onClick={() => { setOpen(false); onCreate(); }}>
+            <Icon name="plus" size={15} /> Create another wallet
+          </button>
+          {extra && (
+            <>
+              <div className="menu-sep" />
+              {extra(() => setOpen(false))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Top({ page, go, owner, wallets, wallet, setWallet, busy, onCreate, onDisconnect }: {
+  page: Page; go: (p: Page) => void; owner: PublicKey; wallets: string[]; wallet: string; setWallet: (w: string) => void;
+  busy: string | null; onCreate: () => void; onDisconnect: () => void;
+}) {
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    const on = () => setScrolled(window.scrollY > 4);
+    on();
+    addEventListener("scroll", on, { passive: true });
+    return () => removeEventListener("scroll", on);
+  }, []);
+  return (
+    <header className="top" data-scrolled={scrolled ? "" : undefined}>
+      <a className="logo m-logo" href="#home" onClick={(e) => { e.preventDefault(); go("home"); }} aria-label="Killswitch home">
+        <Logo />
+      </a>
+      <h1>{TITLE[page]}</h1>
+      <div className="top-r">
+        <span className="chip net" title="Solana Devnet">
+          <Sq s="ok" />
+          Solana Devnet
+        </span>
+        <div className="m-wallet">
+          <WalletSwitch
+            compact wallets={wallets} wallet={wallet} setWallet={setWallet} busy={busy} onCreate={onCreate}
+            extra={(close) => <OwnerItems head owner={owner} close={close} onDisconnect={onDisconnect} />}
+          />
+        </div>
+      </div>
+    </header>
+  );
+}
+
+// ------------------------------------------------------------------ before the app
+function Unavailable({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="screen">
+      <div className="screen-in">
+        <St s="bad">Solana unavailable</St>
+        <h1>Can't reach Killswitch on Solana.</h1>
+        <p>The relay didn't answer for Solana. Try again in a minute, or use Killswitch on Base.</p>
+        <Btn kind="ink" arrow="→" onClick={onRetry}>Try again</Btn>
+        <button type="button" className="link" onClick={switchToBase}>Use Base instead</button>
       </div>
     </div>
+  );
+}
+
+/** The two steps before the app: connect Phantom, create the protected wallet. Same layout as on Base. */
+function Start({ owner, busy, gasNote, onConnect, onCreate, onDisconnect }: {
+  owner: PublicKey | null; busy: string | null; gasNote: string; onConnect: () => Promise<void>; onCreate: () => void; onDisconnect: () => void;
+}) {
+  const step = !owner ? 1 : 2;
+  return (
+    <div className="onb">
+      <div className="onb-l">
+        <Aurora kind="panel" />
+        <a className="logo onb-logo" href={HOME_URL} aria-label="Killswitch website">
+          <Logo />
+        </a>
+        <div className="onb-copy">
+          <h1>
+            <span className="ln">Let AI use your money.</span> <span className="ln red">Never lose control of it.</span>
+          </h1>
+          <p className="lead">Give any AI agent a wallet on Solana with hard limits. The Killswitch program enforces them, a guardian watches every move, and one tap stops everything.</p>
+        </div>
+        <ul className="ticks">
+          <li><Sq /> Your keys stay in Phantom. Agents get their own limited key.</li>
+          <li><Sq /> Daily caps the agent can't exceed, even if it's hacked.</li>
+          <li><Sq /> One button to stop every agent at once.</li>
+        </ul>
+      </div>
+      <div className="onb-r">
+        <div className="onb-card" key={step}>
+          <Steps n={step} labels={["Connect wallet", "Protected wallet", "First agent"]} />
+          {step === 1 && <ConnectPhantom onConnect={onConnect} />}
+          {step === 2 && (
+            <>
+              <h2>Create your protected wallet</h2>
+              <p>A wallet on Solana, owned by your Phantom wallet. You move in only what your agents should be able to use.</p>
+              <div className="owned">
+                <Identicon address={idHex(owner!.toBase58())} size={34} />
+                <span className="owned-t">
+                  <b title={owner!.toBase58()}>{shortSol(owner!.toBase58())}</b>
+                  <span>Phantom · Solana Devnet</span>
+                </span>
+                <button type="button" className="linkish" disabled={!!busy} onClick={onDisconnect}>
+                  Disconnect
+                </button>
+              </div>
+              <div className="flow">
+                <div><span className="lbl">Yours</span><b>Your wallet</b><span>The master key. Stays where it is.</span></div>
+                <i aria-hidden="true">→</i>
+                <div><span className="lbl">New</span><b>Protected wallet</b><span>Holds agent funds, enforces limits.</span></div>
+                <i aria-hidden="true">→</i>
+                <div><span className="lbl">Later</span><b>AI agents</b><span>Act only inside your rules.</span></div>
+                <b className="flow-tok" aria-hidden="true" />
+              </div>
+              <Btn kind="ink" size="lg" full arrow="→" busy={busy ? "Confirm in Phantom" : null} onClick={onCreate}>Create protected wallet</Btn>
+              <p className="muted onb-fine">One signature with Phantom on Solana Devnet. {gasNote}</p>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ConnectPhantom({ onConnect }: { onConnect: () => Promise<void> }) {
+  const [state, setState] = useState<"idle" | "wait" | "err">("idle");
+  const [err, setErr] = useState("");
+  const has = !!phantom();
+  const go = async () => {
+    setState("wait");
+    setErr("");
+    try {
+      await onConnect();
+    } catch (e: any) {
+      setState("err");
+      setErr(cancelled(e) ? "Closed in Phantom. Try again when you're ready." : e?.message ?? "Phantom didn't connect.");
+    }
+  };
+  return (
+    <>
+      <h2>Connect your wallet</h2>
+      <p>It becomes the master key: only it can change limits, approve payments or stop agents.</p>
+      {has ? (
+        <ul className="wl" aria-label="Wallets in this browser">
+          <li>
+            <button type="button" className={`wl-i ${state === "wait" ? "is-account" : ""} ${state === "err" ? "is-bad" : ""}`} disabled={state === "wait"} aria-busy={state === "wait"} onClick={go}>
+              <span className="wl-ic"><Icon name="wallet" size={18} /></span>
+              <span className="wl-t">
+                <b>Phantom</b>
+                <span className="lbl">{state === "wait" ? "Confirm in Phantom" : state === "err" ? "Didn't connect" : "Installed"}</span>
+              </span>
+              <span className="wl-r">{state === "wait" ? <Px /> : <Icon name="chevron" size={16} />}</span>
+            </button>
+          </li>
+        </ul>
+      ) : (
+        <div className="wl-none">
+          <Sq s="off" lg />
+          <b>Phantom isn't in this browser</b>
+          <p>Install Phantom, then come back to this page. Your wallet stays yours: Killswitch only asks it to sign.</p>
+          <div className="wl-get">
+            <a href="https://phantom.com/download" target="_blank" rel="noopener">
+              Get Phantom <Icon name="external" size={13} />
+            </a>
+          </div>
+          <button type="button" className="wl-again" onClick={() => location.reload()}>
+            I've installed it: look again
+          </button>
+        </div>
+      )}
+      {err && (
+        <p className="wl-err" role="alert">
+          <Sq s="bad" />
+          {err}
+        </p>
+      )}
+      <p className="muted wl-note">
+        This is Solana <b>Devnet</b> (test money). In Phantom: Settings → Developer Settings → turn on <b>Testnet Mode</b> and pick <b>Solana Devnet</b>.
+      </p>
+      <p className="muted wl-note">
+        On Base?{" "}
+        <button type="button" className="link" onClick={switchToBase}>
+          Use Killswitch on Base →
+        </button>
+      </p>
+    </>
   );
 }

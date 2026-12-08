@@ -43,12 +43,6 @@ export function Side({ page, go, held, cfg, owner, accounts, account, setAccount
           <i aria-hidden="true" />
           {netName(cfg)}
         </span>
-        <button
-          type="button" className="link" style={{ fontSize: 12, marginLeft: 8 }} title="Open Killswitch on Solana (devnet)"
-          onClick={() => { localStorage.setItem("ks.network", "solana"); location.reload(); }}
-        >
-          Solana
-        </button>
       </div>
       <WalletSwitch accounts={accounts} account={account} setAccount={setAccount} total={total} busy={busy} onCreate={onCreate} />
       <Nav page={page} go={go} held={held} />
@@ -151,6 +145,9 @@ function OwnerItems({ cfg, owner, head, close, onDisconnect }: { cfg: Config; ow
           <Icon name="external" size={15} /> View on explorer
         </a>
       )}
+      <button type="button" role="menuitem" className="menu-i add" onClick={() => { close(); localStorage.setItem("ks.network", "solana"); location.hash = "solana"; location.reload(); }}>
+        <Icon name="globe" size={15} /> Switch to Solana
+      </button>
       <a role="menuitem" className="menu-i add" href={HOME_URL}>
         <Icon name="globe" size={15} /> Killswitch website
       </a>

@@ -1,0 +1,1305 @@
+// The Solana pages, dialogs and drawers: the Base app's own (same parts, same styles, same words where they fit),
+// on Solana's data. Home, Agents, Activity, Settings; new agent, connect it, stop all, approve, remove, resume,
+// deposit, withdraw; one operation and one agent in the drawer.
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Btn, Copy, Dialog, Drawer, Empty, Meter, Px, Seg, Sq, St, Tween, HoldButton, useArrivals, useLatest, useNow, type Tone } from "../kit";
+import { ago } from "../lib";
+import { Icon, agentState, dayKey, dayLabel, num, opState, plural, until, usd, when } from "../ui";
+import { Kv, Steps } from "../pages";
+import { vaultPda } from "../../../../shared/solana";
+import { PublicKey } from "@solana/web3.js";
+import { SOL_EXPLORER, opWhat, shortSol, units, type GrantForm, type SolAgent, type SolApp, type SolOp, type Theme } from "./types";
+
+const stateOf = (o: SolOp) => opState(o as any);
+const agentStateOf = (a: SolAgent) => agentState(a as any);
+
+function SecHead({ title, children }: { title: string; children?: ReactNode }) {
+  return (
+    <div className="sec-h">
+      <h2>{title}</h2>
+      {children && <div className="r">{children}</div>}
+    </div>
+  );
+}
+
+function spentToday(a: SolAgent) {
+  const l = a.limits[0];
+  return l ? { l, used: units(l.used, l.decimals), max: units(l.maxPerPeriod, l.decimals), cos: units(l.cosignAbove, l.decimals) } : null;
+}
+
+// ------------------------------------------------------------------ rows and cards
+export function OpRow({ app, op, mark }: { app: SolApp; op: SolOp; mark?: "new" | "flash" }) {
+  const [label, tone] = stateOf(op);
+  return (
+    <button type="button" className={`row op ${mark ?? ""} ${tone === "off" ? "dim" : ""}`} onClick={() => app.open({ k: "op", id: op.id })}>
+      <Sq s={tone} />
+      <span className="t">
+        <b>{opWhat(op, app.usdc)}</b>
+        <span className="lbl">
+          {op.label} · {ago(op.created_at)}
+          {op.llm ? " · AI reviewed" : ""}
+        </span>
+      </span>
+      <span className={`st ${tone}`}>{label}</span>
+      <Icon name="chevron" size={14} className="go" />
+    </button>
+  );
+}
+
+function AgentRow({ app, a, mark }: { app: SolApp; a: SolAgent; mark?: "new" | "flash" }) {
+  const [label, tone] = agentStateOf(a);
+  const live = a.exists && !a.killed;
+  const s = spentToday(a);
+  return (
+    <button type="button" className={`row ag ${live ? "" : "gone"} ${mark ?? ""}`} onClick={() => app.open({ k: "agent", id: a.id })}>
+      <span className="t">
+        <b>{a.label}</b>
+        <span className="lbl">Payments</span>
+      </span>
+      <span className="bud">
+        {s && live ? (
+          <>
+            <Meter used={s.used} max={s.max} cos={s.cos} label={`${a.label}: spent today`} />
+            <span className="lbl">
+              <b>{num(s.used, 2)}</b>&nbsp;/ {num(s.max, 2)} {s.l.symbol} today
+            </span>
+          </>
+        ) : (
+          <span className="lbl">{a.killed ? "Stopped by the kill switch" : "No longer has access"}</span>
+        )}
+      </span>
+      <span className="lbl exp">{!live ? "" : a.expired ? "Expired" : `${until(a.validUntil)} left`}</span>
+      <St s={tone}>{app.guardianPaused(a) ? "Paused by guardian" : label}</St>
+      <Icon name="chevron" size={14} className="go" />
+    </button>
+  );
+}
+
+function AgentCard({ app, a, mark }: { app: SolApp; a: SolAgent; mark?: "new" | "flash" }) {
+  const [label, tone] = agentStateOf(a);
+  const s = spentToday(a);
+  return (
+    <button type="button" className={`ag-card ${mark ?? ""}`} onClick={() => app.open({ k: "agent", id: a.id })}>
+      <span className="ag-card-h">
+        <span>
+          <b>{a.label}</b>
+          <span className="lbl">Payments</span>
+        </span>
+        <St s={tone}>{app.guardianPaused(a) ? "Paused by guardian" : label}</St>
+      </span>
+      {s && <Meter used={s.used} max={s.max} cos={s.cos} label={`${a.label}: spent today`} />}
+      <span className="foot">
+        {s && (
+          <span className="lbl">
+            <b>{num(s.used, 2)}</b>&nbsp;/ {num(s.max, 2)} {s.l.symbol} today
+          </span>
+        )}
+        <span className="lbl">{a.expired ? "Expired" : `${until(a.validUntil)} left`}</span>
+      </span>
+    </button>
+  );
+}
+
+function cantApprove(app: SolApp, o: SolOp): string | null {
+  const a = app.info.agents.find((x) => x.id === o.agent_id);
+  if (!a || !a.exists) return "This agent was removed, so the payment can't go through. Deny it to clear it.";
+  if (a.killed) return "The kill switch stopped this agent, so the payment can't go through. Deny it to clear it.";
+  if (a.paused) return "This agent is paused. Resume it on the Agents page to approve, or deny now.";
+  return null;
+}
+
+function Approval({ app, op }: { app: SolApp; op: SolOp }) {
+  const [denying, setDenying] = useState(false);
+  const blocked = cantApprove(app, op);
+  return (
+    <article className="appr" aria-label="Payment waiting for your approval">
+      <div className="appr-h">
+        <div className="appr-t">
+          <span className="st wait">
+            <Sq s="wait" />
+            {op.label} wants to
+          </span>
+          <h3>{opWhat(op, app.usdc)}</h3>
+        </div>
+        <span className="lbl">{ago(op.created_at)}</span>
+      </div>
+      {op.reasons.length > 0 && (
+        <div className="flags">
+          {op.reasons.slice(0, 3).map((r, i) => (
+            <span key={i} className="flag">
+              <Sq s="hold" />
+              {r.charAt(0).toUpperCase() + r.slice(1)}
+            </span>
+          ))}
+        </div>
+      )}
+      {op.intent && (
+        <div className="said">
+          <span className="lbl">Agent said</span>
+          <q>{op.intent}</q>
+        </div>
+      )}
+      <div className="appr-f">
+        <p>{blocked ?? "Nothing has moved. Your signature decides."}</p>
+        <div className="acts">
+          <Btn kind="ghost" onClick={() => app.open({ k: "op", id: op.id })}>Details</Btn>
+          <Btn
+            kind="grey"
+            disabled={!!app.busy}
+            busy={denying && app.busy === `decide-${op.id}` ? "Denying" : null}
+            onClick={() => {
+              setDenying(true);
+              app.decide(op, false).finally(() => setDenying(false));
+            }}
+          >
+            Deny
+          </Btn>
+          <Btn kind="ink" arrow="→" disabled={!!app.busy || !!blocked} onClick={() => app.ask({ k: "approve", op })}>
+            Approve
+          </Btn>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+function Step({ n, done, title, text, children }: { n: number; done: boolean; title: string; text: string; children?: ReactNode }) {
+  return (
+    <div className={`setup-i ${done ? "done" : ""}`}>
+      <St s={done ? "ok" : "off"}>{done ? "Done" : `Step ${n}`}</St>
+      <b>{title}</b>
+      <p>{text}</p>
+      {!done && children}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ home
+export function HomePage({ app }: { app: SolApp }) {
+  const { info, ops, busy, held, usdc } = app;
+  useNow(30000);
+  const agents = info.agents.filter((a) => a.exists && !a.killed);
+  const active = agents.filter((a) => a.active);
+  const paused = agents.filter((a) => a.paused);
+  const killedAll = info.agents.some((a) => a.killed) && agents.length === 0;
+  const total = units(info.balances[usdc.symbol] ?? "0", usdc.decimals);
+  const exposure = Math.min(total, active.reduce((s, a) => s + (a.limits[0] ? units(a.limits[0].remaining, a.limits[0].decimals) : 0), 0));
+  const pct = total > 0 ? Math.min(100, (exposure / total) * 100) : 0;
+  const funded = total > 0;
+  const setupDone = funded && info.agents.length > 0 && ops.length > 0;
+  const recent = ops.filter((o) => o.status !== "held").slice(0, 6);
+  const marks = useArrivals(recent);
+  const agentMarks = useArrivals(agents.map((a) => ({ id: a.id, status: agentStateOf(a)[0] })));
+
+  let tone: Tone = "ok";
+  let label = "All clear";
+  let headline = "Everything is safe.";
+  let sub = active.length ? `${plural(active.length, "agent")} working inside your limits. The guardian is watching.` : "No agents are running right now.";
+  if (held.length) {
+    tone = "wait";
+    label = `${held.length} waiting for you`;
+    headline = `${plural(held.length, "payment")} waiting for you.`;
+    sub = "An agent tried something unusual. Nothing moves until you decide.";
+  } else if (killedAll) {
+    tone = "bad";
+    label = "All stopped";
+    headline = "All agents stopped.";
+    sub = "You used the kill switch. Add a new agent to start again.";
+  } else if (paused.length) {
+    tone = "hold";
+    label = `${paused.length} paused`;
+    headline = `${plural(paused.length, "agent")} paused.`;
+    sub = paused.some(app.guardianPaused)
+      ? "The guardian paused an agent after suspicious activity. Review it before you resume it."
+      : "You paused it. Resume it on the Agents page when you're ready.";
+  }
+
+  return (
+    <div className="stack">
+      <section className="inst on-ink" data-tone={tone} aria-label="Where things stand">
+        <div className="cell cell-status">
+          <St s={tone}>{label}</St>
+          <h2>{headline}</h2>
+          <p>{sub}</p>
+          {held.length > 0 && (
+            <div className="acts">
+              <Btn kind="red" size="sm" arrow="↓" className="down" onClick={() => document.getElementById("approvals")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
+                Review
+              </Btn>
+            </div>
+          )}
+          {!held.length && paused.length > 0 && (
+            <div className="acts">
+              <Btn kind="glass" size="sm" arrow="→" onClick={() => app.go("agents")}>Review agents</Btn>
+            </div>
+          )}
+        </div>
+        <div className="cell">
+          <span className="lbl">Balance</span>
+          <div className="big">
+            <Tween value={total} format={(n) => usd(n)} />
+          </div>
+          <div className="toks">
+            {total > 0 ? <span>{num(total, 2)} {usdc.symbol}</span> : <span>Empty</span>}
+            {usdc.faucet && (
+              <button type="button" className="link" disabled={!!busy} onClick={app.faucet} title="Test tokens, no value">
+                + Add test {usdc.symbol}
+              </button>
+            )}
+          </div>
+          <div className="acts">
+            <Btn kind="glass" size="sm" onClick={() => app.ask({ k: "deposit" })}>Deposit</Btn>
+            <Btn kind="glass" size="sm" disabled={!funded || !!busy} onClick={() => app.ask({ k: "withdraw" })}>Withdraw</Btn>
+          </div>
+        </div>
+        <div className="cell">
+          <span className="lbl">Agents can spend today</span>
+          <div className="big">
+            <Tween value={exposure} format={(n) => usd(n)} />
+          </div>
+          <Meter used={exposure} max={total} n={24} label="Share of your balance agents could still move today" />
+          <p className="foot">{funded ? `${pct.toFixed(0)}% of your balance. Even a hacked agent can't go past it.` : "Add funds to see your exposure."}</p>
+        </div>
+        <div className="cell cell-stop">
+          <span className="lbl">Emergency stop</span>
+          <Btn kind="red" full arrow="→" disabled={!!busy || agents.length === 0} onClick={() => app.ask({ k: "kill" })}>
+            Stop all agents
+          </Btn>
+          <p className="foot">{agents.length ? `Cuts off ${plural(agents.length, "agent")} at once, with one signature.` : "No agents to stop."}</p>
+        </div>
+      </section>
+
+      {held.length > 0 && (
+        <section className="sec" id="approvals" style={{ scrollMarginTop: 96 }}>
+          <SecHead title="Needs your approval">
+            <span className="st wait">{held.length} waiting</span>
+          </SecHead>
+          {held.map((o) => <Approval key={o.id} app={app} op={o} />)}
+        </section>
+      )}
+
+      {!setupDone && (
+        <section className="sec">
+          <SecHead title="Get started">
+            <span className="lbl">{[funded, info.agents.length > 0, ops.length > 0].filter(Boolean).length} of 3 done</span>
+          </SecHead>
+          <div className="setup">
+            <Step n={1} done={funded} title="Add funds" text="Move in only what your agents should be able to use.">
+              {usdc.faucet ? (
+                <Btn kind="ink" size="sm" arrow="→" disabled={!!busy} onClick={app.faucet}>Add 1,000 test {usdc.symbol}</Btn>
+              ) : (
+                <Btn kind="ink" size="sm" arrow="→" onClick={() => app.ask({ k: "deposit" })}>Deposit</Btn>
+              )}
+            </Step>
+            <Step n={2} done={info.agents.length > 0} title="Add your first agent" text="Set how much it may spend and for how long.">
+              <Btn kind="ink" size="sm" arrow="→" disabled={!!busy || !funded} onClick={() => app.ask({ k: "new" })}>Add agent</Btn>
+            </Step>
+            <Step n={3} done={ops.length > 0} title="Connect your AI" text="Paste one command into Claude, or use the SDK. Its first action shows up here." />
+          </div>
+        </section>
+      )}
+
+      <section className="sec">
+        <SecHead title="Agents">
+          <button type="button" className="link" onClick={() => app.go("agents")}>
+            See all <span className="arr">→</span>
+          </button>
+        </SecHead>
+        <div className="ag-cards">
+          {agents.slice().reverse().slice(0, 3).map((a) => <AgentCard key={a.id} app={app} a={a} mark={agentMarks.get(a.id)} />)}
+          <button type="button" className="ag-add" disabled={!!busy || !funded} onClick={() => app.ask({ k: "new" })}>
+            <Icon name="plus" size={18} />
+            {agents.length ? "Add another agent" : info.agents.length ? "Add a new agent" : "Add your first agent"}
+          </button>
+        </div>
+      </section>
+
+      <section className="sec">
+        <SecHead title="Recent activity">
+          <button type="button" className="link" onClick={() => app.go("activity")}>
+            See all <span className="arr">→</span>
+          </button>
+        </SecHead>
+        {recent.length === 0 ? (
+          <Empty title="Nothing yet" text="Everything your agents try appears here, live." />
+        ) : (
+          <div className="list">
+            {recent.map((o) => <OpRow key={o.id} app={app} op={o} mark={marks.get(o.id)} />)}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ agents
+export function AgentsPage({ app }: { app: SolApp }) {
+  const [showOld, setShowOld] = useState(false);
+  useNow(30000);
+  const live = app.info.agents.filter((a) => a.exists && !a.killed).reverse();
+  const old = app.info.agents.filter((a) => !a.exists || a.killed).reverse();
+  const marks = useArrivals(app.info.agents.map((a) => ({ id: a.id, status: agentStateOf(a)[0] })));
+  const funded = units(app.info.balances[app.usdc.symbol] ?? "0", app.usdc.decimals) > 0;
+  return (
+    <div className="stack" style={{ gap: 28 }}>
+      <div className="page-h">
+        <h1>Agents</h1>
+      </div>
+      <div className="sec-h">
+        <p className="intro">Each agent has its own key and can only do what you allowed. Open one to see its limits and history, pause it or remove it.</p>
+        <Btn kind="ink" arrow="+" disabled={!!app.busy || !funded} onClick={() => app.ask({ k: "new" })}>Add agent</Btn>
+      </div>
+      {live.length === 0 ? (
+        <Empty title="No active agents" text={funded ? "Add one: set how much it may spend a day, and for how long." : `Add test ${app.usdc.symbol} on Home first, then add an agent.`} />
+      ) : (
+        <div className="list">
+          {live.map((a) => <AgentRow key={a.id} app={app} a={a} mark={marks.get(a.id)} />)}
+        </div>
+      )}
+      {old.length > 0 && (
+        <section className="sec">
+          <button type="button" className="link" aria-expanded={showOld} onClick={() => setShowOld(!showOld)}>
+            <span className="arr" style={{ display: "inline-block", transform: showOld ? "rotate(90deg)" : "none" }}>→</span>
+            {plural(old.length, "removed or stopped agent")}
+          </button>
+          {showOld && (
+            <div className="list page">
+              {old.map((a) => <AgentRow key={a.id} app={app} a={a} />)}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ activity
+type FilterId = "all" | "held" | "stopped" | "done";
+const FILTERS: { id: FilterId; label: string; match: (o: SolOp) => boolean }[] = [
+  { id: "all", label: "All", match: () => true },
+  { id: "held", label: "Needs you", match: (o) => o.status === "held" },
+  { id: "stopped", label: "Blocked", match: (o) => ["blocked", "rejected", "denied", "failed"].includes(o.status) || o.source === "bypass" },
+  { id: "done", label: "Completed", match: (o) => o.status === "confirmed" && o.source !== "bypass" },
+];
+
+export function ActivityPage({ app }: { app: SolApp }) {
+  const { ops, usdc } = app;
+  const [f, setF] = useState<FilterId>(() => (app.held.length ? "held" : "all"));
+  const [q, setQ] = useState("");
+  const [agent, setAgent] = useState("");
+  useNow(30000);
+  const filter = FILTERS.find((x) => x.id === f)!;
+  const agents = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const o of ops) m.set(o.agent_id, o.label);
+    return Array.from(m.entries());
+  }, [ops]);
+  const needle = q.trim().toLowerCase();
+  const shown = ops.filter(
+    (o) =>
+      filter.match(o) &&
+      (!agent || o.agent_id === agent) &&
+      (!needle || [opWhat(o, usdc), o.label, o.intent ?? "", o.reasons.join(" "), o.tx ?? ""].join(" ").toLowerCase().includes(needle)),
+  );
+  const marks = useArrivals(ops);
+  const days: [string, SolOp[]][] = [];
+  for (const o of shown) {
+    const k = dayKey(o.created_at);
+    const last = days[days.length - 1];
+    if (last && last[0] === k) last[1].push(o);
+    else days.push([k, [o]]);
+  }
+  const download = () => {
+    const qq = (v: unknown) => `"${String(v ?? "").replaceAll('"', '""')}"`;
+    const head = ["time", "agent", "action", "state", "agent said", "guardian reasons", "transaction", "error", "source", "id"];
+    const rows = shown.map((o) => [new Date(o.created_at * 1000).toISOString(), o.label, opWhat(o, usdc), stateOf(o)[0], o.intent ?? "", o.reasons.join("; "), o.tx ?? "", o.error ?? "", o.source, o.id]);
+    const blob = new Blob([[head, ...rows].map((r) => r.map(qq).join(",")).join("\n")], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `killswitch-solana-activity-${shortSol(app.wallet).replace("…", "-")}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  };
+  return (
+    <div className="stack" style={{ gap: 20 }}>
+      <div className="page-h">
+        <h1>Activity</h1>
+      </div>
+      <div className="toolbar">
+        <Seg
+          label="Show"
+          value={f}
+          onChange={setF}
+          options={FILTERS.map((x) => {
+            const n = ops.filter(x.match).length;
+            return { id: x.id, label: x.label, n: x.id === "all" ? undefined : n, sq: x.id === "held" && n > 0 ? ("wait" as Tone) : undefined };
+          })}
+        />
+        <label className="search">
+          <Icon name="search" size={15} />
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search activity" aria-label="Search activity" />
+        </label>
+        {agents.length > 1 && (
+          <select className="select" value={agent} onChange={(e) => setAgent(e.target.value)} aria-label="Agent">
+            <option value="">Every agent</option>
+            {agents.map(([id, label]) => (
+              <option key={id} value={id}>
+                {label} · {id.slice(0, 6)}
+              </option>
+            ))}
+          </select>
+        )}
+        <span className="grow" />
+        <Btn kind="ghost" size="sm" disabled={!shown.length} onClick={download}>
+          <Icon name="download" size={14} /> Export CSV
+        </Btn>
+      </div>
+      {shown.length === 0 ? (
+        <Empty
+          title={ops.length ? "Nothing here" : "Nothing yet"}
+          text={ops.length ? "No activity matches. Try another filter or clear the search." : "Everything your agents try appears here, live: what was sent, what the guardian held, what was blocked."}
+        />
+      ) : (
+        <div key={f}>
+          {days.map(([k, list]) => (
+            <section key={k} aria-label={dayLabel(list[0].created_at)}>
+              <div className="day">
+                <span className="lbl">{dayLabel(list[0].created_at)}</span>
+                <span className="lbl faint">{list.length}</span>
+              </div>
+              <div className="list">
+                {list.map((o) => <OpRow key={o.id} app={app} op={o} mark={marks.get(o.id)} />)}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ settings
+function Set({ title, text, children }: { title: string; text: string; children: ReactNode }) {
+  return (
+    <section className="set">
+      <div className="set-h">
+        <h2>{title}</h2>
+        <p>{text}</p>
+      </div>
+      <div>{children}</div>
+    </section>
+  );
+}
+function Layer({ n, title, text }: { n: number; title: string; text: string }) {
+  return (
+    <div className="layer">
+      <span className="lbl">
+        <Sq /> Layer {n}
+      </span>
+      <b>{title}</b>
+      <p>{text}</p>
+    </div>
+  );
+}
+
+export function switchToBase() {
+  localStorage.setItem("ks.network", "base");
+  location.hash = "";
+  location.reload();
+}
+
+export function SettingsPage({ app }: { app: SolApp }) {
+  const { info, owner } = app;
+  return (
+    <div>
+      <div className="page-h">
+        <h1>Settings</h1>
+      </div>
+      <Set title="Wallets" text="The protected wallet holds what your agents may use. Your Phantom wallet is the master key.">
+        <div className="group kvs">
+          <Kv k="Protected wallet" mono={info.address} />
+          <Kv k="Owner · your Phantom wallet" mono={owner.toBase58()} />
+          <Kv k="Network">
+            <p>Solana Devnet (test money)</p>
+          </Kv>
+        </div>
+        <div className="acts">
+          <Btn kind="grey" size="sm" onClick={() => app.ask({ k: "deposit" })}>Deposit</Btn>
+          <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={() => app.ask({ k: "withdraw" })}>Withdraw</Btn>
+          <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={app.createWallet}>
+            <Icon name="plus" size={13} /> Create another wallet
+          </Btn>
+          <Btn kind="ghost" size="sm" onClick={app.disconnect}>Disconnect</Btn>
+        </div>
+      </Set>
+      <Set title="Guardian" text="It checks every agent payment before it happens. It can pause an agent or co-sign big payments. It can never spend your money or raise a limit.">
+        <div className="group kvs">
+          <Kv k="Guardian address" mono={info.guardian} />
+          <Kv k="Checks">
+            <p>Rules, simulation and AI review</p>
+          </Kv>
+          <Kv k="Watches the chain">
+            <St s="ok">On: an agent key used around Killswitch is paused at once</St>
+          </Kv>
+        </div>
+      </Set>
+      <Set title="Network" text="Killswitch also runs on Base, with its own wallets and agents. Switching changes the network for this browser.">
+        <div className="acts">
+          <Btn kind="grey" size="sm" onClick={switchToBase}>Switch to Base</Btn>
+        </div>
+      </Set>
+      <Set title="Appearance" text="Light by default. Dark, or follow the system, if you prefer.">
+        <Seg
+          label="Theme"
+          value={app.theme}
+          onChange={(t) => app.setTheme(t as Theme)}
+          options={[
+            { id: "light", label: "Light" },
+            { id: "dark", label: "Dark" },
+            { id: "system", label: "System" },
+          ]}
+        />
+      </Set>
+      <Set title="How you're protected" text="Three layers, each on its own.">
+        <div className="layers">
+          <Layer n={1} title="On-chain limits" text="Caps and expiry live in the Killswitch program on Solana. Nobody can bypass them, not even us." />
+          <Layer n={2} title="Guardian" text="Checks every payment, holds unusual ones for you and pauses agents that misbehave." />
+          <Layer n={3} title="Kill switch" text="One signature voids every agent's access at once." />
+        </div>
+      </Set>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ dialogs and drawers
+export function Flows({ app, sheet, panel }: { app: SolApp; sheet: any; panel: any }) {
+  const close = () => app.ask(null);
+  const closePanel = () => app.open(null);
+  return (
+    <>
+      <OpPanel app={app} open={panel?.k === "op"} id={panel?.k === "op" ? panel.id : null} onClose={closePanel} />
+      <AgentPanel app={app} open={panel?.k === "agent"} id={panel?.k === "agent" ? panel.id : null} onClose={closePanel} />
+      <NewAgent app={app} open={sheet?.k === "new"} onClose={close} />
+      <Connect app={app} open={sheet?.k === "connect"} c={sheet?.k === "connect" ? sheet.c : null} onClose={() => { close(); app.go("agents"); }} />
+      <Kill app={app} open={sheet?.k === "kill"} onClose={close} />
+      <Approve app={app} open={sheet?.k === "approve"} op={sheet?.k === "approve" ? sheet.op : null} onClose={close} />
+      <Remove app={app} open={sheet?.k === "remove"} a={sheet?.k === "remove" ? sheet.a : null} onClose={close} />
+      <Resume app={app} open={sheet?.k === "resume"} a={sheet?.k === "resume" ? sheet.a : null} onClose={close} />
+      <Deposit app={app} open={sheet?.k === "deposit"} onClose={close} />
+      <Withdraw app={app} open={sheet?.k === "withdraw"} onClose={close} />
+    </>
+  );
+}
+
+function Head({ s, label, title, children }: { s: Tone; label: string; title: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="dialog-h">
+      <St s={s}>{label}</St>
+      <h2>{title}</h2>
+      {children}
+    </div>
+  );
+}
+
+function TxLine({ app }: { app: SolApp }) {
+  const p = app.pend;
+  if (!p) return null;
+  return (
+    <div className={`txline ${p.stage}`} role="status" aria-live="polite">
+      {p.stage === "work" ? <Px /> : <Sq s={p.stage === "failed" ? "bad" : "off"} />}
+      <span>
+        {p.stage === "work" ? (
+          <>
+            {p.step}
+            {p.hash && <span className="mono"> · {shortSol(p.hash)}</span>}
+          </>
+        ) : (
+          p.text
+        )}
+      </span>
+    </div>
+  );
+}
+
+const DAYS = [["1", "1 day"], ["7", "1 week"], ["30", "1 month"], ["90", "3 months"]];
+const CAPS = ["10", "50", "100", "500"];
+const BLANK: GrantForm = { label: "Payments bot", cap: "50", cosign: "20", days: "7" };
+
+function NewAgent({ app, open, onClose }: { app: SolApp; open: boolean; onClose: () => void }) {
+  const [step, setStep] = useState(1);
+  const [f, setF] = useState<GrantForm>(BLANK);
+  useEffect(() => {
+    if (open) {
+      setStep(1);
+      setF(BLANK);
+    }
+  }, [open]);
+  const sym = app.usdc.symbol;
+  const valid = !!f.label.trim() && f.label.length <= 32 && Number(f.cap) > 0 && Number(f.cosign) >= 0 && Number(f.days) > 0;
+  const busy = app.busy?.startsWith("Granting") ? "Waiting for signature" : null;
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} wide label="Add an agent">
+      <Steps n={step} labels={["Limits", "Review"]} />
+      {step === 1 && (
+        <>
+          <Head s="ok" label="New agent" title="Set the limits">
+            <p>The Killswitch program on Solana enforces these. The agent can't change them.</p>
+          </Head>
+          <label className="field">
+            <span className="lbl">Name</span>
+            <span className="input">
+              <input value={f.label} onChange={(e) => setF({ ...f, label: e.target.value })} maxLength={32} autoFocus />
+            </span>
+          </label>
+          <div className="field">
+            <span className="lbl">Most it can spend per day</span>
+            <div className="presets">
+              <Seg
+                label="Daily cap"
+                value={CAPS.includes(f.cap) ? f.cap : null}
+                onChange={(c) => setF({ ...f, cap: c, cosign: String(Math.min(Number(f.cosign || c), Number(c))) })}
+                options={CAPS.map((c) => ({ id: c, label: `$${c}` }))}
+              />
+              <span className="input">
+                <span className="affix">$</span>
+                <input value={f.cap} onChange={(e) => setF({ ...f, cap: e.target.value })} inputMode="decimal" aria-label={`Custom daily cap in ${sym}`} />
+                <span className="affix">{sym}</span>
+              </span>
+            </div>
+          </div>
+          <label className="field">
+            <span className="lbl">Extra guardian check for single payments over</span>
+            <span className="input">
+              <span className="affix">$</span>
+              <input value={f.cosign} onChange={(e) => setF({ ...f, cosign: e.target.value })} inputMode="decimal" />
+              <span className="affix">{sym}</span>
+            </span>
+            {Number(f.cosign) > Number(f.cap) && Number(f.cap) > 0 && <span className="field-note">That is above the daily cap, so the extra check never comes into play.</span>}
+          </label>
+          <div className="field">
+            <span className="lbl">Access ends after</span>
+            <Seg full label="Access ends after" value={f.days} onChange={(d) => setF({ ...f, days: d })} options={DAYS.map(([d, l]) => ({ id: d, label: l }))} />
+          </div>
+          <div className="dialog-f">
+            <Btn kind="ghost" className="l" onClick={onClose}>Cancel</Btn>
+            <Btn kind="ink" arrow="→" disabled={!valid} onClick={() => setStep(2)}>Review</Btn>
+          </div>
+        </>
+      )}
+      {step === 2 && (
+        <>
+          <Head s="ok" label="Review" title={<>Review “{f.label}”</>} />
+          <div className="can">
+            <div>
+              <span className="lbl">It can</span>
+              <p><Sq />Send {sym} to any Solana address</p>
+              <p>
+                <Sq />
+                <span>Spend up to <b>${f.cap} {sym}</b> a day</span>
+              </p>
+              <p>
+                <Sq />
+                <span>Keep working for <b>{DAYS.find((d) => d[0] === f.days)?.[1]}</b></span>
+              </p>
+            </div>
+            <div>
+              <span className="lbl">It can't</span>
+              <p><Sq s="bad" />Touch any other token</p>
+              <p><Sq s="bad" />Go over the daily limit, even if hacked</p>
+              <p><Sq s="bad" />Change its own limits or touch your master key</p>
+            </div>
+          </div>
+          <div className="note">
+            <Sq s="hold" />
+            <span>Single payments over ${f.cosign} get an extra guardian check. Unusual ones wait for your approval.</span>
+          </div>
+          <TxLine app={app} />
+          <div className="dialog-f">
+            <Btn kind="ghost" className="l" disabled={!!busy} onClick={() => setStep(1)}>Back</Btn>
+            <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => app.grant(f)}>
+              Sign &amp; create agent
+            </Btn>
+          </div>
+          <p className="fine">You sign once with Phantom on Solana Devnet.</p>
+        </>
+      )}
+    </Dialog>
+  );
+}
+
+type Tab = "code" | "desktop" | "cursor" | "other" | "sdk";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "code", label: "Claude Code" },
+  { id: "desktop", label: "Claude Desktop" },
+  { id: "cursor", label: "Cursor" },
+  { id: "other", label: "Other MCP app" },
+  { id: "sdk", label: "Your own code" },
+];
+
+function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; c: { label: string; agentId: string; key: string } | null; onClose: () => void }) {
+  const c = useLatest(cNow);
+  const [tab, setTab] = useState<Tab>("code");
+  const [reveal, setReveal] = useState(false);
+  const [copied, setCopied] = useState("");
+  useEffect(() => {
+    if (open) {
+      setTab("code");
+      setReveal(false);
+    }
+  }, [open]);
+  if (!c) return null;
+  const relay = location.origin;
+  const isWin = /Windows/i.test(navigator.userAgent);
+  const slug = c.label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 24).replace(/-+$/, "") || "agent";
+  const name = `killswitch-sol-${slug}-${c.agentId.slice(0, 4)}`;
+  const env = (k: string): [string, string][] => [["KS_CHAIN", "solana"], ["KS_RELAY", relay], ["KS_SOL_WALLET", app.wallet], ["KS_SOL_AGENT_ID", c.agentId], ["KS_SOL_SESSION_KEY", k]];
+  const envObj = (k: string) => Object.fromEntries(env(k));
+  const npx = ["-y", "killswitch-wallet-mcp@latest"];
+  const stdio = isWin ? { command: "cmd", args: ["/c", "npx", ...npx] } : { command: "npx", args: npx };
+  const plain = { command: "npx", args: npx };
+  const snippets: Record<Tab, (k: string) => string> = {
+    code: (k) =>
+      `${["user", "local"].map((s) => `claude mcp remove ${name} --scope ${s} ${isWin ? "2>$null" : "2>/dev/null"}`).join("; ")}; claude mcp add ${name} --scope user ${env(k).map(([n, v]) => `-e ${n}=${v}`).join(" ")} -- ${isWin ? "cmd /c npx" : "npx"} ${npx.join(" ")}; claude "check my wallet with ${name}"`,
+    desktop: (k) => JSON.stringify({ mcpServers: { [name]: { ...stdio, env: envObj(k) } } }, null, 2),
+    cursor: (k) => JSON.stringify({ mcpServers: { [name]: { ...plain, env: envObj(k) } } }, null, 2),
+    other: (k) => JSON.stringify({ mcpServers: { [name]: { ...plain, env: envObj(k) } } }, null, 2),
+    sdk: (k) =>
+      [
+        ...env(k).slice(1).map(([n, v]) => `${n}=${v}`),
+        "",
+        "// createKillswitchSolanaAgent (packages/sdk/solana.ts)",
+        "const agent = createKillswitchSolanaAgent({",
+        "  relayUrl: process.env.KS_RELAY, wallet: process.env.KS_SOL_WALLET,",
+        "  agentId: process.env.KS_SOL_AGENT_ID, sessionKey: process.env.KS_SOL_SESSION_KEY,",
+        "});",
+        'await agent.transfer("USDC", "<recipient address>", "1", "why you are paying");',
+      ].join("\n"),
+  };
+  const help: Record<Tab, string> = {
+    code: "One line: paste it in your terminal. It adds this agent under its own name and opens Claude on your wallet's status.",
+    desktop: "Paste into Claude Desktop → Settings → Developer → Edit config, save, then quit and reopen Claude. Ask: “check my wallet”.",
+    cursor: "Paste the JSON into ~/.cursor/mcp.json, then ask: “check my wallet”.",
+    other: "For any other app that supports MCP: add this server to its MCP settings.",
+    sdk: "Put these in your agent's environment and pay with agent.transfer(). The agent never needs SOL: the relay pays the network fee.",
+  };
+  const masked = "•".repeat(20) + c.key.slice(-4);
+  const copy = () => {
+    navigator.clipboard.writeText(snippets[tab](c.key));
+    setCopied(tab);
+    setTimeout(() => setCopied(""), 1500);
+  };
+  return (
+    <Dialog open={open} wide label="Connect your agent">
+      <Head s="ok" label="Agent ready" title={<>“{c.label}” is ready</>}>
+        <p>Now connect it to your AI.</p>
+      </Head>
+      <label className="field">
+        <span className="lbl">Where your AI runs</span>
+        <select className="select" value={tab} onChange={(e) => setTab(e.target.value as Tab)} aria-label="Where your AI runs">
+          {TABS.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+        </select>
+      </label>
+      <p className="fine">{help[tab]}</p>
+      <p className="fine">
+        Your AI gets two tools: <code>wallet_status</code> and <code>wallet_send</code>. Both stay inside the limits you just set.
+      </p>
+      <div className="code">
+        <div className="code-h">
+          <span className="lbl">{tab === "code" ? "Terminal" : tab === "sdk" ? "Environment" : "MCP config"}</span>
+          <span className="acts">
+            <Btn kind="ghost" size="sm" onClick={() => setReveal(!reveal)}>
+              <Icon name="eye" size={14} /> {reveal ? "Hide key" : "Show key"}
+            </Btn>
+            <Btn kind="ghost" size="sm" onClick={copy}>
+              <Icon name={copied === tab ? "check" : "copy"} size={14} /> {copied === tab ? "Copied" : "Copy"}
+            </Btn>
+          </span>
+        </div>
+        <pre>{snippets[tab](reveal ? c.key : masked)}</pre>
+      </div>
+      <div className="note red">
+        <Sq s="bad" />
+        <span>The agent key is shown only once. It can only act inside the limits you set, but keep it private. Lost it? Remove the agent and add a new one.</span>
+      </div>
+      <div className="dialog-f">
+        <Btn kind="ink" arrow="→" onClick={onClose}>Done</Btn>
+      </div>
+    </Dialog>
+  );
+}
+
+function Kill({ app, open, onClose }: { app: SolApp; open: boolean; onClose: () => void }) {
+  const live = app.info.agents.filter((a) => a.exists && !a.killed);
+  const shown = useLatest(open ? live : null) ?? [];
+  const busy = app.busy === "Stopping every agent" ? "Stopping every agent" : null;
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} confirm label="Stop all agents">
+      <Head s="bad" label="Emergency stop" title="Stop all agents?">
+        <p>Every agent loses access immediately, in one signature. Your funds stay in your protected wallet, and only you can move them.</p>
+      </Head>
+      <div className="plain">
+        {shown.map((a) => (
+          <div key={a.id}>
+            <Sq />
+            {a.label}
+            <span className="r st bad">Will stop</span>
+          </div>
+        ))}
+      </div>
+      <p className="fine">This can't be undone for these agents. You can add new ones afterwards.</p>
+      <TxLine app={app} />
+      <div className="dialog-f">
+        <Btn kind="ghost" className="l" disabled={!!busy} onClick={onClose}>Cancel</Btn>
+        <HoldButton busy={busy} disabled={!!app.busy || shown.length === 0} onDone={() => app.killAll().then(onClose)}>
+          Hold to stop {shown.length > 1 ? `all ${shown.length}` : "it"}
+        </HoldButton>
+      </div>
+    </Dialog>
+  );
+}
+
+function Approve({ app, open, op: opNow, onClose }: { app: SolApp; open: boolean; op: SolOp | null; onClose: () => void }) {
+  const op = useLatest(opNow);
+  const busy = op && app.busy === `decide-${op.id}` ? "Approving" : null;
+  if (!op) return null;
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} label="Approve this payment">
+      <Head s="wait" label={`${op.label} · ${ago(op.created_at)}`} title={opWhat(op, app.usdc)}>
+        <p>The guardian held this for you because:</p>
+      </Head>
+      <div className="plain">
+        {op.reasons.map((r, i) => (
+          <div key={i}>
+            <Sq s="hold" />
+            {r}
+          </div>
+        ))}
+      </div>
+      {op.intent && (
+        <div className="said">
+          <span className="lbl">Agent said</span>
+          <q>{op.intent}</q>
+        </div>
+      )}
+      <div className="note red">
+        <Sq s="bad" />
+        <span>Approving sends this from your protected wallet. Once it is on chain it can't be taken back. If the agent's reason doesn't match what it asks for, deny it.</span>
+      </div>
+      <TxLine app={app} />
+      <div className="dialog-f">
+        <Btn kind="ghost" className="l" disabled={!!busy} onClick={onClose}>Cancel</Btn>
+        <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => app.decide(op, true).then((ok) => ok && onClose())}>
+          Sign &amp; approve
+        </Btn>
+      </div>
+    </Dialog>
+  );
+}
+
+function Remove({ app, open, a: aNow, onClose }: { app: SolApp; open: boolean; a: SolAgent | null; onClose: () => void }) {
+  const a = useLatest(aNow);
+  const busy = a && app.busy === `Removing ${a.label}` ? "Removing" : null;
+  if (!a) return null;
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} confirm label="Remove this agent">
+      <Head s="bad" label="Remove agent" title={<>Remove {a.label}?</>}>
+        <p>Its key stops working at once. Its history stays in Activity. To use it again, add a new agent and connect it again.</p>
+      </Head>
+      <TxLine app={app} />
+      <div className="dialog-f">
+        <Btn kind="ghost" className="l" disabled={!!busy} onClick={onClose}>Cancel</Btn>
+        <Btn kind="red" busy={busy} disabled={!!app.busy} onClick={() => app.agentTx("revoke", a).then((ok) => ok && onClose())}>
+          Remove agent
+        </Btn>
+      </div>
+    </Dialog>
+  );
+}
+
+function Resume({ app, open, a: aNow, onClose }: { app: SolApp; open: boolean; a: SolAgent | null; onClose: () => void }) {
+  const a = useLatest(aNow);
+  const busy = a && app.busy === `Resuming ${a.label}` ? "Resuming" : null;
+  if (!a) return null;
+  const why = app.ops.filter((o) => o.agent_id === a.id && (o.status === "rejected" || o.source === "bypass")).slice(0, 2);
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} label="Resume this agent">
+      <Head s="hold" label="Paused by the guardian" title={<>Resume {a.label}?</>}>
+        <p>The guardian paused it after this:</p>
+      </Head>
+      <div className="plain">
+        {why.map((o) => (
+          <div key={o.id}>
+            <Sq s="bad" />
+            <span>
+              {opWhat(o, app.usdc)} <span className="faint">· {ago(o.created_at)}</span>
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="note red">
+        <Sq s="hold" />
+        <span>Resume it only if you know why it did that. It goes back to work inside the same limits. If its key may be stolen, remove it instead.</span>
+      </div>
+      <TxLine app={app} />
+      <div className="dialog-f">
+        <Btn kind="ghost" className="l" disabled={!!busy} onClick={onClose}>Cancel</Btn>
+        <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => app.agentTx("unpause", a).then((ok) => ok && onClose())}>
+          Resume agent
+        </Btn>
+      </div>
+    </Dialog>
+  );
+}
+
+function Deposit({ app, open, onClose }: { app: SolApp; open: boolean; onClose: () => void }) {
+  const vault = vaultPda(new PublicKey(app.wallet)).toBase58();
+  return (
+    <Dialog open={open} onClose={onClose} label="Deposit">
+      <Head s="ok" label="Deposit" title="Add funds to your protected wallet">
+        <p>Send {app.usdc.symbol} on Solana Devnet to this address. Move in only what your agents should be able to use.</p>
+      </Head>
+      <div className="code">
+        <div className="code-h">
+          <span className="lbl">Protected wallet address</span>
+          <Copy text={vault} label="Copy address" />
+        </div>
+        <pre style={{ fontSize: 14 }}>{vault}</pre>
+      </div>
+      {app.usdc.faucet && (
+        <div className="note">
+          <Sq s="ok" />
+          <span>On the test network you can add test {app.usdc.symbol} instead, which has no value.</span>
+        </div>
+      )}
+      <div className="dialog-f">
+        {app.usdc.faucet && (
+          <Btn kind="grey" className="l" busy={app.busy === "Adding test USDC" ? "Adding" : null} disabled={!!app.busy} onClick={app.faucet}>
+            <Icon name="plus" size={14} /> Add 1,000 test {app.usdc.symbol}
+          </Btn>
+        )}
+        <Btn kind="ink" onClick={onClose}>Done</Btn>
+      </div>
+    </Dialog>
+  );
+}
+
+function Withdraw({ app, open, onClose }: { app: SolApp; open: boolean; onClose: () => void }) {
+  const [amount, setAmount] = useState("");
+  useEffect(() => {
+    if (open) setAmount("");
+  }, [open]);
+  const sym = app.usdc.symbol;
+  const dec = app.usdc.decimals;
+  const have = units(app.info.balances[sym] ?? "0", dec);
+  const n = Number(amount);
+  const ok = /^\d*\.?\d*$/.test(amount) && n > 0 && n <= have && (amount.split(".")[1]?.length ?? 0) <= dec;
+  const busy = app.busy?.startsWith("Moving") ? "Waiting for signature" : null;
+  return (
+    <Dialog open={open} onClose={busy ? undefined : onClose} label="Withdraw">
+      <Head s="ok" label="Withdraw" title="Move funds back to your wallet">
+        <p>
+          Straight from the protected wallet to your Phantom, <span className="mono">{shortSol(app.owner.toBase58())}</span>. Agents can't do this. Only you can.
+        </p>
+      </Head>
+      {have <= 0 ? (
+        <div className="note">
+          <Sq s="off" />
+          <span>The protected wallet is empty.</span>
+        </div>
+      ) : (
+        <label className="field">
+          <span className="lbl">Amount</span>
+          <span className="input">
+            <input value={amount} onChange={(e) => setAmount(e.target.value.replace(",", "."))} inputMode="decimal" placeholder="0" autoFocus />
+            <button type="button" className="link" onClick={() => setAmount(String(have))}>Max</button>
+            <span className="affix">{sym}</span>
+          </span>
+          <span className="field-note">
+            {num(have, 2)} {sym} in the protected wallet{n > have ? ". That is more than there is." : "."}
+          </span>
+        </label>
+      )}
+      <TxLine app={app} />
+      <div className="dialog-f">
+        <Btn kind="ghost" className="l" disabled={!!busy} onClick={onClose}>Cancel</Btn>
+        <Btn kind="ink" arrow="→" busy={busy} disabled={!ok || !!app.busy} onClick={() => app.withdraw(amount).then((d) => d && onClose())}>
+          Sign &amp; withdraw
+        </Btn>
+      </div>
+    </Dialog>
+  );
+}
+
+function TxLink({ hash }: { hash: string }) {
+  return (
+    <span className="hash">
+      {shortSol(hash)}
+      <Copy text={hash} label="Copy transaction signature" />
+      <a className="icon-btn" href={SOL_EXPLORER("tx", hash)} target="_blank" rel="noopener noreferrer" aria-label="Open in the Solana explorer">
+        <Icon name="external" size={15} />
+      </a>
+    </span>
+  );
+}
+
+function OpPanel({ app, open, id, onClose }: { app: SolApp; open: boolean; id: string | null; onClose: () => void }) {
+  const live = id ? app.ops.find((o) => o.id === id) ?? null : null;
+  const op = useLatest(live);
+  useNow(30000);
+  const [label, tone] = op ? stateOf(op) : ["", "off" as Tone];
+  const isHeld = op?.status === "held";
+  return (
+    <Drawer
+      open={open && !!op}
+      onClose={onClose}
+      label="Operation"
+      head={op && <St s={tone}>{label}</St>}
+      foot={
+        isHeld && op ? (
+          <>
+            <Btn kind="grey" disabled={!!app.busy} busy={app.busy === `decide-${op.id}` ? "Working" : null} onClick={() => app.decide(op, false)}>Deny</Btn>
+            <Btn kind="ink" arrow="→" disabled={!!app.busy || !!cantApprove(app, op)} title={cantApprove(app, op) ?? undefined} onClick={() => app.ask({ k: "approve", op })}>Approve</Btn>
+          </>
+        ) : undefined
+      }
+    >
+      {op && <OpStory app={app} op={op} />}
+    </Drawer>
+  );
+}
+
+function OpStory({ app, op }: { app: SolApp; op: SolOp }) {
+  const what = opWhat(op, app.usdc);
+  const bypass = op.source === "bypass";
+  const approved = op.reasons.includes("approved by owner");
+  const denied = op.status === "denied";
+  const blocked = op.status === "blocked";
+  const reasons = op.reasons.filter((r) => r !== "approved by owner" && r !== "denied by owner");
+  const scoreTone: Tone = blocked || op.status === "rejected" ? "bad" : op.score >= 30 || reasons.length ? "hold" : "ok";
+  const steps: { s: Tone; t: string; body: ReactNode }[] = [];
+  steps.push({
+    s: bypass ? "hold" : "ok",
+    t: `Asked · ${when(op.created_at)}`,
+    body: (
+      <>
+        <p>
+          {bypass ? <>Signed with {op.label}'s key and sent straight to Solana, around Killswitch.</> : <><b>{op.label}</b> asked to {what.charAt(0).toLowerCase() + what.slice(1)}.</>}
+        </p>
+        {op.intent ? (
+          <div className="said">
+            <span className="lbl">Agent said</span>
+            <q>{op.intent}</q>
+          </div>
+        ) : !bypass ? (
+          <p className="muted">It gave no reason.</p>
+        ) : null}
+      </>
+    ),
+  });
+  steps.push({
+    s: scoreTone,
+    t: blocked ? "Checked on-chain" : bypass ? "Reviewed after the fact" : "Checked by the guardian",
+    body: (
+      <>
+        <p>
+          {blocked
+            ? "The Killswitch program would refuse it, so it was never sent."
+            : reasons.length
+              ? `${plural(reasons.length, "thing")} stood out${op.score ? `, ${op.score} points of risk` : ""}:`
+              : "Nothing unusual. Inside the limits."}
+        </p>
+        {reasons.length > 0 && <ul>{reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>}
+      </>
+    ),
+  });
+  if (op.llm) {
+    const v = op.llm.verdict;
+    steps.push({
+      s: v === "allow" ? "ok" : v === "reject" ? "bad" : "hold",
+      t: `AI review · ${v} · ${Math.round(op.llm.confidence * 100)}% sure`,
+      body: <ul>{op.llm.reasons.map((r, i) => <li key={i}>{r}</li>)}</ul>,
+    });
+  }
+  if (op.status === "held" || denied || approved) {
+    steps.push({
+      s: op.status === "held" ? "wait" : denied ? "off" : "ok",
+      t: op.status === "held" ? "Waiting for you" : denied ? "You denied it" : "You approved it",
+      body: <p>{op.status === "held" ? "Nothing moves until you approve or deny it." : denied ? "Nothing was sent." : "Your signature let it through."}</p>,
+    });
+  }
+  if (op.status === "confirmed") {
+    steps.push({
+      s: "ok",
+      t: `Sent${op.cosigned ? " · co-signed by the guardian" : ""}`,
+      body: (
+        <>
+          <p>It went through, inside the agent's limits.</p>
+          {op.tx && <TxLink hash={op.tx} />}
+        </>
+      ),
+    });
+  } else if (op.status === "failed") {
+    steps.push({ s: "bad", t: "Not sent", body: <p>{op.error ?? "The transaction didn't go through."}</p> });
+  } else if (blocked) {
+    steps.push({ s: "bad", t: "Blocked", body: <p>Nothing moved.</p> });
+  } else if (op.status === "rejected") {
+    steps.push({
+      s: "bad",
+      t: "Stopped · agent paused",
+      body: <><p>{bypass ? "It had already gone through on-chain inside the limits; the guardian paused the agent straight after." : "Nothing moved. The guardian paused the agent; only you can resume it."}</p>{bypass && op.tx && <TxLink hash={op.tx} />}</>,
+    });
+  } else if (op.status === "pending") {
+    steps.push({ s: "wait", t: "Checking", body: <p>The guardian is looking at it now.</p> });
+  }
+  const bypassTx = bypass ? op.id.replace(/^bypass-/, "") : null;
+  return (
+    <>
+      <div className="blk">
+        <span className="lbl">{op.label} · {ago(op.created_at)}</span>
+        <h2>{what}</h2>
+      </div>
+      <div className="blk">
+        <span className="lbl">What happened</span>
+        <ol className="tl">
+          {steps.map((s, i) => (
+            <li key={i}>
+              <Sq s={s.s} />
+              <div className="tl-b">
+                <span className={`st ${s.s}`}>{s.t}</span>
+                {s.body}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+      <div className="blk">
+        <span className="lbl">Details</span>
+        <div className="group kvs">
+          <Kv k="Agent">
+            <span className="mono" title={op.agent_id}>{op.label} · {op.agent_id.slice(0, 8)}</span>
+          </Kv>
+          <Kv k="Recipient" mono={op.recipient_owner ?? op.recipient} />
+          <Kv k="Route">
+            <p>{bypass ? "Outside Killswitch" : "Through the Killswitch relay"}</p>
+          </Kv>
+          {(op.tx ?? bypassTx) && <Kv k="Transaction" mono={(op.tx ?? bypassTx)!} />}
+          <Kv k="Operation id" mono={op.id} />
+        </div>
+      </div>
+    </>
+  );
+}
+
+function AgentPanel({ app, open, id, onClose }: { app: SolApp; open: boolean; id: string | null; onClose: () => void }) {
+  const live = id ? app.info.agents.find((a) => a.id === id) ?? null : null;
+  const a = useLatest(live);
+  useNow(30000);
+  const [label, tone] = a ? agentStateOf(a) : ["", "off" as Tone];
+  const gp = a ? app.guardianPaused(a) : false;
+  const canAct = !!a && a.exists && !a.killed;
+  return (
+    <Drawer
+      open={open && !!a}
+      onClose={onClose}
+      label="Agent"
+      head={a && <St s={tone}>{gp ? "Paused by guardian" : label}</St>}
+      foot={
+        canAct && a ? (
+          <>
+            <Btn kind="ghost" className="danger-text l" disabled={!!app.busy} onClick={() => app.ask({ k: "remove", a })}>
+              <Icon name="trash" size={15} /> Remove
+            </Btn>
+            {a.paused ? (
+              <Btn kind="ink" arrow="→" disabled={!!app.busy} busy={app.busy === `Resuming ${a.label}` ? "Resuming" : null} onClick={() => (gp ? app.ask({ k: "resume", a }) : app.agentTx("unpause", a))}>
+                Resume
+              </Btn>
+            ) : (
+              <Btn kind="grey" disabled={!!app.busy} busy={app.busy === `Pausing ${a.label}` ? "Pausing" : null} onClick={() => app.agentTx("pause", a)}>
+                <Icon name="pause" size={14} /> Pause
+              </Btn>
+            )}
+          </>
+        ) : undefined
+      }
+    >
+      {a && <AgentStory app={app} a={a} />}
+    </Drawer>
+  );
+}
+
+function AgentStory({ app, a }: { app: SolApp; a: SolAgent }) {
+  const mine = app.ops.filter((o) => o.agent_id === a.id);
+  const live = a.exists && !a.killed;
+  return (
+    <>
+      <div className="blk">
+        <span className="lbl">Payments</span>
+        <h2>{a.label}</h2>
+      </div>
+      {live && a.limits.length > 0 && (
+        <div className="blk">
+          <span className="lbl">Spent today</span>
+          {a.limits.map((l) => {
+            const used = units(l.used, l.decimals);
+            const max = units(l.maxPerPeriod, l.decimals);
+            const cos = units(l.cosignAbove, l.decimals);
+            return (
+              <div key={l.mint} className="blk" style={{ gap: 10 }}>
+                <div className="sec-h">
+                  <b className="num" style={{ fontSize: 22, fontWeight: 600, letterSpacing: "-0.03em" }}>
+                    {num(used, 4)} <span className="muted" style={{ fontWeight: 500 }}>/ {num(max, 4)} {l.symbol}</span>
+                  </b>
+                  <span className="lbl">Resets in {until(l.resetsAt)}</span>
+                </div>
+                <Meter used={used} max={max} cos={cos} n={30} tall label={`${l.symbol} spent today`} />
+                {cos < max && <span className="field-note">Single payments over {num(cos, 4)} {l.symbol} get an extra guardian check (the red line).</span>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      <div className="blk">
+        <span className="lbl">Allowed</span>
+        <div className="plain">
+          {live ? (
+            <div>
+              <Sq />
+              Send {app.usdc.symbol} to any Solana address
+            </div>
+          ) : (
+            <div>
+              <Sq s="off" />
+              Nothing. {a.killed ? "The kill switch voided its permission." : "Its permission was removed."}
+            </div>
+          )}
+          <div>
+            <Sq s="bad" />
+            Everything else
+          </div>
+        </div>
+      </div>
+      <div className="blk">
+        <span className="lbl">Access</span>
+        <div className="group kvs">
+          {live && (
+            <Kv k="Ends">
+              <p>{a.expired ? "Expired" : `${when(a.validUntil)} · in ${until(a.validUntil)}`}</p>
+            </Kv>
+          )}
+          <Kv k="Agent key (address)" mono={a.sessionKey} />
+          <Kv k="Agent id" mono={a.id} />
+        </div>
+      </div>
+      <div className="blk">
+        <span className="lbl">Activity · {mine.length}</span>
+        {mine.length === 0 ? (
+          <p className="muted">Nothing yet. Its first action shows up here.</p>
+        ) : (
+          <div className="list">
+            {mine.slice(0, 8).map((o) => <OpRow key={o.id} app={app} op={o} />)}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}

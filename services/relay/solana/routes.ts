@@ -27,6 +27,8 @@ function agentJson(a: sol.SolAgent, epoch: bigint) {
     limits: a.limits.map((l) => ({
       mint: l.mint.toBase58(), symbol: sol.tokenByMint(l.mint)?.symbol ?? "?", decimals: sol.tokenByMint(l.mint)?.decimals ?? 0,
       maxPerPeriod: l.maxPerPeriod.toString(), cosignAbove: l.cosignAbove.toString(), period: l.period, remaining: sol.remaining(l).toString(),
+      used: (l.maxPerPeriod - sol.remaining(l)).toString(),
+      resetsAt: now >= l.windowStart + l.period ? now + l.period : l.windowStart + l.period,
       text: `${sol.fmt(l.mint, l.maxPerPeriod - sol.remaining(l))} of ${sol.fmt(l.mint, l.maxPerPeriod)}`,
     })),
   };
