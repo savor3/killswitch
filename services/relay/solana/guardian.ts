@@ -293,6 +293,7 @@ export async function submitSwap(input: SolSwapInput): Promise<SolResult> {
   const limit = agent.limits.find((l) => l.mint.equals(sell));
   const needsCosign = !!limit && amountIn > limit.cosignAbove;
 
+  await sol.readySwap(req);
   const sim = await sol.simulateSwap(req, needsCosign);
   if (!sim.ok) return blockedSwap(id, wallet, agent, sim);
 

@@ -8,6 +8,23 @@
       "mint": "2wW9C9fpEGzb6xDgX4HCjE4inr6qoV4q9DJ4WnPw1Mtp",
       "decimals": 6,
       "faucet": true
+    },
+    "SOL": {
+      "symbol": "SOL",
+      "name": "SOL (test token)",
+      "mint": "4kxHY8gUxyjoED3Q4RZMaztQGrpgnxeQK81CDbt1bmdE",
+      "decimals": 9
     }
+  },
+  "dex": {
+    "kind": "testdex",
+    "program": "HkbsnX7S8eKH5ad7rELJoUcP9CAAoq8oib97hsN6nCms",
+    "pools": [
+      {
+        "mintA": "2wW9C9fpEGzb6xDgX4HCjE4inr6qoV4q9DJ4WnPw1Mtp",
+        "mintB": "4kxHY8gUxyjoED3Q4RZMaztQGrpgnxeQK81CDbt1bmdE",
+        "pool": "8uLeuWxK7oasrMzmjwaNh514uouWUw8syK1QawGPhdVn"
+      }
+    ]
   }
 }

@@ -203,8 +203,10 @@ export type SwapRequest = {
   wallet: PublicKey; agent: SolAgent; sell: PublicKey; buy: PublicKey; amountIn: bigint; minOut: bigint; nonce: bigint; deadline: bigint; signature: Uint8Array;
 };
 
-/** The swap transaction: make sure the wallet can hold what it buys, the agent's signature check, then agent_swap
- *  with the exchange's own accounts after it. */
+/** The swap transaction: the agent's signature check, then agent_swap with the exchange's own accounts after it.
+ *  (The wallet's account for what it buys is made beforehand, once: see readySwap. Inside the swap it would push a
+ *  guardian-co-signed swap past Solana's 1,232-byte transaction limit. Jupiter's routes on mainnet will need address
+ *  lookup tables for the same reason.) */
 export async function buildSwap(r: SwapRequest, cosign: boolean): Promise<Transaction> {
   if (!dex) throw new Error("swaps are not configured on this relay");
   const vault = vaultPda(r.wallet);
@@ -219,15 +221,15 @@ export async function buildSwap(r: SwapRequest, cosign: boolean): Promise<Transa
       guardian: cosign ? guardian.publicKey : null,
     } as any)
     .remainingAccounts(d.accounts)
-    .preInstructions([
-      createAssociatedTokenAccountIdempotentInstruction(relayer.publicKey, vaultOut, vault, r.buy),
-      ed25519Instruction(r.agent.sessionKey, msg, r.signature),
-    ])
+    .preInstructions([ed25519Instruction(r.agent.sessionKey, msg, r.signature)])
     .transaction();
   tx.feePayer = relayer.publicKey;
   tx.recentBlockhash = (await conn.getLatestBlockhash("confirmed")).blockhash;
   return tx;
 }
+
+/** The wallet's token account for what it buys, made once (the relay pays the small deposit). */
+export const readySwap = (r: { wallet: PublicKey; buy: PublicKey }) => ensureTokenAccount(r.buy, vaultPda(r.wallet));
 
 export async function simulateSwap(r: SwapRequest, cosign: boolean): Promise<{ ok: true } | { ok: false; name: string; human: string }> {
   const tx = await buildSwap(r, cosign);

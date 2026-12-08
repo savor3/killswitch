@@ -1237,6 +1237,12 @@ function OpPanel({ app, open, id, onClose }: { app: SolApp; open: boolean; id: s
 
 function OpStory({ app, op }: { app: SolApp; op: SolOp }) {
   const what = opWhat(op, app.usdc);
+  const swap = op.kind === "swap";
+  const sellTok = Object.values(app.cfg.tokens).find((t) => t.mint === op.mint);
+  // what the agent asked for (a swap's summary changes to what it got once it is done)
+  const asked = swap
+    ? `swap ${sellTok ? tokenAmount(app, op.mint, op.amount) : "?"} for at least ${tokenAmount(app, op.out_mint, op.min_out)}`
+    : what.charAt(0).toLowerCase() + what.slice(1);
   const bypass = op.source === "bypass";
   const approved = op.reasons.includes("approved by owner");
   const denied = op.status === "denied";
@@ -1250,7 +1256,7 @@ function OpStory({ app, op }: { app: SolApp; op: SolOp }) {
     body: (
       <>
         <p>
-          {bypass ? <>Signed with {op.label}'s key and sent straight to Solana, around Killswitch.</> : <><b>{op.label}</b> asked to {what.charAt(0).toLowerCase() + what.slice(1)}.</>}
+          {bypass ? <>Signed with {op.label}'s key and sent straight to Solana, around Killswitch.</> : <><b>{op.label}</b> asked to {asked}.</>}
         </p>
         {op.intent ? (
           <div className="said">
@@ -1300,7 +1306,7 @@ function OpStory({ app, op }: { app: SolApp; op: SolOp }) {
       t: `Sent${op.cosigned ? " · co-signed by the guardian" : ""}`,
       body: (
         <>
-          <p>It went through, inside the agent's limits.</p>
+          <p>{swap && op.got ? `Swapped: got ${tokenAmount(app, op.out_mint, op.got)}, inside the agent's limits.` : "It went through, inside the agent's limits."}</p>
           {op.tx && <TxLink hash={op.tx} />}
         </>
       ),
