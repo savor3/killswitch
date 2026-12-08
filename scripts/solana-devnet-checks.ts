@@ -15,7 +15,7 @@ const { AnchorProvider, BN, Program, Wallet } = anchor;
 type BN = InstanceType<typeof anchor.BN>;
 import { Connection, Keypair, PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, createMint, getAccount, getOrCreateAssociatedTokenAccount, mintTo } from "@solana/spl-token";
-import { KILLSWITCH_SOLANA_IDL, agentPda, ed25519Instruction, opMessage, signOp, vaultPda, walletPda } from "../shared/solana.js";
+import { KILLSWITCH_SOLANA_IDL, agentPda, swapRulesPda, ed25519Instruction, opMessage, signOp, vaultPda, walletPda } from "../shared/solana.js";
 
 const RPC = process.env.KS_SOLANA_RPC ?? "https://api.devnet.solana.com";
 const conn = new Connection(RPC, "confirmed");
@@ -67,7 +67,7 @@ async function pay(amount: bigint, opts: { signer?: Keypair; guardian?: Keypair 
   const b = program.methods
     .agentTransfer(new BN(amount.toString()), new BN(nonce.toString()), new BN(deadline.toString()))
     .accounts({
-      submitter: relay.publicKey, wallet, agent, mint, from: vaultAta, to: vendorAta,
+      submitter: relay.publicKey, wallet, agent, swapRules: swapRulesPda(wallet, agentId), mint, from: vaultAta, to: vendorAta,
       guardian: opts.guardian?.publicKey ?? null, tokenProgram: TOKEN_PROGRAM_ID,
     } as any)
     .preInstructions([ed25519Instruction(signer.publicKey, msg, sig)]);

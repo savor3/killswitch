@@ -121,7 +121,8 @@ export async function buildTransfer(r: TransferRequest, cosign: boolean): Promis
   const tx: Transaction = await program.methods
     .agentTransfer(new BN(r.amount.toString()), new BN(r.nonce.toString()), new BN(r.deadline.toString()))
     .accounts({
-      submitter: relayer.publicKey, wallet: r.wallet, agent: r.agent.address, mint: r.mint, from: vaultAta(r.wallet, r.mint), to: r.to,
+      submitter: relayer.publicKey, wallet: r.wallet, agent: r.agent.address, swapRules: swapRulesPda(r.wallet, r.agent.agentId),
+      mint: r.mint, from: vaultAta(r.wallet, r.mint), to: r.to,
       guardian: cosign ? guardian.publicKey : null, tokenProgram: TOKEN_PROGRAM_ID,
     } as any)
     .preInstructions([ed25519Instruction(r.agent.sessionKey, msg, r.signature)])

@@ -14,7 +14,7 @@ import anchor from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, getAccount, getOrCreateAssociatedTokenAccount } from "@solana/spl-token";
 import { ed25519 } from "@noble/curves/ed25519";
-import { KILLSWITCH_SOLANA_IDL, agentPda, ed25519Instruction, opMessage, signOp, vaultPda, walletPda } from "../shared/solana.js";
+import { KILLSWITCH_SOLANA_IDL, agentPda, swapRulesPda, ed25519Instruction, opMessage, signOp, vaultPda, walletPda } from "../shared/solana.js";
 
 const { AnchorProvider, BN, Program, Wallet } = anchor;
 const RELAY = (process.env.KS_SOLANA_RELAY ?? "http://127.0.0.1:8787").replace(/\/$/, "");
@@ -131,7 +131,7 @@ await sleep(60_000 * 0); // the window is still the same day: send 1 USDC to the
   const thiefProgram = new Program(KILLSWITCH_SOLANA_IDL as any, new AnchorProvider(conn, new Wallet(agentKey), { commitment: "confirmed" }));
   await thiefProgram.methods
     .agentTransfer(new BN(U.toString()), new BN(n.toString()), new BN(deadline.toString()))
-    .accounts({ submitter: agentKey.publicKey, wallet, agent: agentPda(wallet, agentId), mint: usdcMint, from: vault, to: ownerAta, guardian: null, tokenProgram: TOKEN_PROGRAM_ID } as any)
+    .accounts({ submitter: agentKey.publicKey, wallet, agent: agentPda(wallet, agentId), swapRules: swapRulesPda(wallet, agentId), mint: usdcMint, from: vault, to: ownerAta, guardian: null, tokenProgram: TOKEN_PROGRAM_ID } as any)
     .preInstructions([ed25519Instruction(agentKey.publicKey, msg, signOp(agentKey.secretKey, msg))])
     .rpc();
 }

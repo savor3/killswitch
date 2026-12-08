@@ -129,6 +129,7 @@ fn pay(w: &mut World, signer: &Keypair, mint: Pubkey, to: Pubkey, amount: u64, s
         submitter: w.relay.pubkey(),
         wallet: w.wallet,
         agent: w.agent,
+        swap_rules: Pubkey::find_program_address(&[killswitch::SWAP_SEED, w.wallet.as_ref(), &w.agent_id], &killswitch::id()).0,
         vault: w.vault,
         mint,
         from,
@@ -144,6 +145,10 @@ fn pay(w: &mut World, signer: &Keypair, mint: Pubkey, to: Pubkey, amount: u64, s
         signers.push(g);
     }
     send(&mut w.svm, &[ed25519_ix(signer, &msg), t], &relay, &signers)
+}
+
+fn swap_pda(w: &World) -> Pubkey {
+    Pubkey::find_program_address(&[killswitch::SWAP_SEED, w.wallet.as_ref(), &w.agent_id], &killswitch::id()).0
 }
 
 fn solana_instructions_sysvar_id() -> Pubkey {
@@ -246,7 +251,7 @@ fn a_request_signed_for_one_recipient_cant_pay_another() {
     // signed for the vendor, sent to the stranger
     let msg = killswitch::op_message(&w.wallet, &w.agent_id, &m, &w.vendor_ata, USDC, n, d);
     let accounts = acc::AgentTransfer {
-        submitter: w.relay.pubkey(), wallet: w.wallet, agent: w.agent, vault: w.vault, mint: m, from: w.vault_ata, to: other_to,
+        submitter: w.relay.pubkey(), wallet: w.wallet, agent: w.agent, swap_rules: swap_pda(&w), vault: w.vault, mint: m, from: w.vault_ata, to: other_to,
         guardian: None, instructions: solana_instructions_sysvar_id(), token_program: TOKEN_ID,
     };
     let t = Instruction::new_with_bytes(killswitch::id(), &ix::AgentTransfer { amount: USDC, nonce: n, deadline: d }.data(), accounts.to_account_metas(None));
@@ -259,7 +264,7 @@ fn a_request_signed_for_one_recipient_cant_pay_another() {
 fn missing_signature_is_refused() {
     let mut w = setup();
     let accounts = acc::AgentTransfer {
-        submitter: w.relay.pubkey(), wallet: w.wallet, agent: w.agent, vault: w.vault, mint: w.mint, from: w.vault_ata, to: w.vendor_ata,
+        submitter: w.relay.pubkey(), wallet: w.wallet, agent: w.agent, swap_rules: swap_pda(&w), vault: w.vault, mint: w.mint, from: w.vault_ata, to: w.vendor_ata,
         guardian: None, instructions: solana_instructions_sysvar_id(), token_program: TOKEN_ID,
     };
     let t = Instruction::new_with_bytes(killswitch::id(), &ix::AgentTransfer { amount: USDC, nonce: 0, deadline: now(&w.svm) + 600 }.data(), accounts.to_account_metas(None));

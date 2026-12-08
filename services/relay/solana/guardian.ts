@@ -104,6 +104,8 @@ export async function submit(input: SolSubmitInput): Promise<SolResult> {
   const msg = opMessage({ wallet: walletKey, agentId, mint, to, amount, nonce, deadline });
   if (!ed25519.verify(signature, msg, agent.sessionKey.toBytes())) throw new ClientError("bad signature: not this agent's key, or not this payment");
   if (nonce !== agent.nonce) throw new ClientError(`stale or reused request (nonce ${nonce}, expected ${agent.nonce})`);
+  // a trading / auto-buy agent may only swap (the program refuses it too)
+  if ((await sol.readSwapRules(walletKey, agentId))?.buyMints.length) throw new ClientError("this agent may only swap (trading or auto-buy), not send payments");
 
   // paying someone who has never held this token: their associated token account is created first (the relay pays)
   if (input.toOwner && !(await sol.tokenAccountOwner(to))) {

@@ -163,6 +163,12 @@ pub mod killswitch {
         require!(now <= deadline, KsError::DeadlinePassed);
         require!(nonce == a.nonce, KsError::BadNonce);
         require!(amount > 0, KsError::ZeroAmount);
+        // an agent allowed to swap (trading, auto-buy) may not pay anyone: its caps are for swapping
+        let sr = &ctx.accounts.swap_rules;
+        if *sr.owner == crate::ID && sr.data_len() > 8 {
+            let rules = SwapRules::try_deserialize(&mut &sr.try_borrow_data()?[..])?;
+            require!(rules.buy_mints.is_empty(), KsError::SwapAgentCannotPay);
+        }
 
         // the agent's signature over exactly this payment
         let mint = ctx.accounts.mint.key();
@@ -503,6 +509,10 @@ pub struct AgentTransfer<'info> {
     pub wallet: Account<'info, Wallet>,
     #[account(mut, has_one = wallet, seeds = [AGENT_SEED, wallet.key().as_ref(), agent.agent_id.as_ref()], bump = agent.bump)]
     pub agent: Account<'info, Agent>,
+    /// CHECK: this agent's swap permission address (derived here, so it can't be swapped or left out); if it exists
+    /// and lets the agent buy anything, the agent is a trading / auto-buy agent and may not pay
+    #[account(seeds = [SWAP_SEED, wallet.key().as_ref(), agent.agent_id.as_ref()], bump)]
+    pub swap_rules: UncheckedAccount<'info>,
     /// CHECK: the wallet's vault address (no data), owner of its token accounts
     #[account(seeds = [VAULT_SEED, wallet.key().as_ref()], bump = wallet.vault_bump)]
     pub vault: UncheckedAccount<'info>,
@@ -632,4 +642,6 @@ pub enum KsError {
     SwapTooLittle,
     #[msg("the exchange changed the wallet's token accounts")]
     SwapTamper,
+    #[msg("this agent may only swap (trading or auto-buy), not send payments")]
+    SwapAgentCannotPay,
 }

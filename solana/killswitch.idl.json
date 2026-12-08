@@ -227,6 +227,34 @@
           }
         },
         {
+          "name": "swap_rules",
+          "docs": [
+            "and lets the agent buy anything, the agent is a trading / auto-buy agent and may not pay"
+          ],
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  119,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "agent.agent_id",
+                "account": "Agent"
+              }
+            ]
+          }
+        },
+        {
           "name": "vault",
           "pda": {
             "seeds": [
@@ -1061,6 +1089,11 @@
       "code": 6023,
       "name": "SwapTamper",
       "msg": "the exchange changed the wallet's token accounts"
+    },
+    {
+      "code": 6024,
+      "name": "SwapAgentCannotPay",
+      "msg": "this agent may only swap (trading or auto-buy), not send payments"
     }
   ],
   "types": [

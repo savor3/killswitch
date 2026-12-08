@@ -389,3 +389,63 @@ fn only_the_owner_sets_swap_permission() {
     let e = send(&mut w.svm, &[i], &stranger, &[&stranger]).unwrap_err();
     assert!(e.contains("NotOwner"), "{e}");
 }
+
+/// A payment as the relay submits it (agent_transfer), from this agent, to a fresh address.
+fn pay(w: &mut W, amount: u64) -> Result<(), String> {
+    let vendor = Keypair::new();
+    let to = CreateAssociatedTokenAccount::new(&mut w.svm, &w.owner, &w.usdc).owner(&vendor.pubkey()).send().unwrap();
+    let nonce = agent_state(w).nonce;
+    let deadline = now(&w.svm) + 600;
+    let msg = killswitch::op_message(&w.wallet, &w.agent_id, &w.usdc, &to, amount, nonce, deadline);
+    let t = Instruction::new_with_bytes(
+        killswitch::id(),
+        &ix::AgentTransfer { amount, nonce, deadline }.data(),
+        acc::AgentTransfer {
+            submitter: w.relay.pubkey(), wallet: w.wallet, agent: w.agent, swap_rules: swap_rules(w), vault: w.vault, mint: w.usdc,
+            from: w.v_usdc, to, guardian: None, instructions: sysvar_ix(), token_program: TOKEN_ID,
+        }
+        .to_account_metas(None),
+    );
+    let (relay, k) = (w.relay.insecure_clone(), w.agent_key.insecure_clone());
+    send(&mut w.svm, &[ed25519_ix(&k, &msg), t], &relay, &[&relay])
+}
+
+#[test]
+fn trading_and_auto_buy_agents_cannot_pay_anyone() {
+    for buy in [&["wsol"][..], &["wsol", "usdc"][..]] {
+        let mut w = setup(buy);
+        let e = pay(&mut w, 5 * USDC).unwrap_err();
+        assert!(e.contains("SwapAgentCannotPay"), "{e}");
+        assert_eq!(bal(&w.svm, &w.v_usdc), 1_000 * USDC, "nothing moved");
+    }
+}
+
+#[test]
+fn a_payments_agent_pays_and_swapping_off_means_paying_again() {
+    let mut w = setup(&[]);
+    pay(&mut w, 5 * USDC).unwrap();
+    let mut w = setup(&["wsol"]);
+    set_swap(&mut w, ks_testdex::id(), vec![]).unwrap();
+    pay(&mut w, 5 * USDC).unwrap();
+}
+
+#[test]
+fn the_swap_permission_address_cannot_be_faked() {
+    let mut w = setup(&["wsol"]);
+    let vendor = Keypair::new();
+    let to = CreateAssociatedTokenAccount::new(&mut w.svm, &w.owner, &w.usdc).owner(&vendor.pubkey()).send().unwrap();
+    let (nonce, deadline) = (agent_state(&w).nonce, now(&w.svm) + 600);
+    let msg = killswitch::op_message(&w.wallet, &w.agent_id, &w.usdc, &to, 5 * USDC, nonce, deadline);
+    let t = Instruction::new_with_bytes(
+        killswitch::id(),
+        &ix::AgentTransfer { amount: 5 * USDC, nonce, deadline }.data(),
+        acc::AgentTransfer {
+            submitter: w.relay.pubkey(), wallet: w.wallet, agent: w.agent, swap_rules: Keypair::new().pubkey(), vault: w.vault, mint: w.usdc,
+            from: w.v_usdc, to, guardian: None, instructions: sysvar_ix(), token_program: TOKEN_ID,
+        }
+        .to_account_metas(None),
+    );
+    let (relay, k) = (w.relay.insecure_clone(), w.agent_key.insecure_clone());
+    let e = send(&mut w.svm, &[ed25519_ix(&k, &msg), t], &relay, &[&relay]).unwrap_err();
+    assert!(e.contains("ConstraintSeeds") || e.contains("2006"), "{e}");
+}
