@@ -9,6 +9,8 @@ import { ClientError } from "../guardian.js";
 import * as sol from "./chain.js";
 import * as guard from "./guardian.js";
 import * as store from "./store.js";
+import { keystoreReady } from "../keystore.js";
+import { mountSolanaRemote } from "./remote.js";
 
 const send = (c: any, v: unknown, status = 200) =>
   c.body(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x instanceof PublicKey ? x.toBase58() : x)), status, { "content-type": "application/json" });
@@ -144,6 +146,9 @@ export function mountSolana(app: Hono) {
     const tx = await sol.faucet(w, t, 1_000n * 10n ** BigInt(t.decimals));
     return send(c, { sent: `1,000 ${t.symbol}`, tx });
   });
+
+  // claude.ai / ChatGPT on Solana (only where hosted connections are on: they need the master key)
+  if (keystoreReady()) mountSolanaRemote(app);
 
   startWatcher();
   console.log(`[solana] relay on ${sol.solDep.cluster} · program ${sol.program.programId.toBase58()} · guardian ${sol.guardian.publicKey.toBase58()}`);

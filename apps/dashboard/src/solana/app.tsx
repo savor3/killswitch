@@ -18,8 +18,18 @@ import { Icon, usd } from "../ui";
 import { ActivityPage, AgentsPage, Flows, HomePage, SettingsPage, switchToBase } from "./views";
 import {
   SOL_EXPLORER, idHex, shortSol, toRaw, units, type Created, type GrantForm, type Page, type Panel, type Pend, type Sheet,
-  type SolAgent, type SolApp, type SolCfg, type SolOp, type SolWallet, type Theme,
+  type ConnectReq, type SolAgent, type SolApp, type SolCfg, type SolOp, type SolWallet, type Theme,
 } from "./types";
+
+// an AI app's sign-in request, kept until the owner is connected and has a wallet (it may take a few steps)
+const REQ_KEY = "ks.sol.connectApp";
+{
+  const m = location.hash.match(/^#sol-connect-app=([\w-]+)/);
+  if (m) {
+    sessionStorage.setItem(REQ_KEY, m[1]);
+    history.replaceState(null, "", location.pathname + location.search + "#home");
+  }
+}
 
 const bs58 = utils.bytes.bs58;
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
@@ -332,6 +342,70 @@ export function SolanaApp() {
     }
   }
 
+  // the AI app's request opens as soon as there is a wallet to grant from
+  const ready = !!info && !!owner;
+  useEffect(() => {
+    const id = sessionStorage.getItem(REQ_KEY);
+    if (!ready || !id) return;
+    api<ConnectReq & { network?: string }>(`/v1/remote/requests/${id}`).then(
+      (req) => setSheet({ k: "connectApp", req }),
+      (e) => {
+        sessionStorage.removeItem(REQ_KEY);
+        toasts.show({ tone: "hold", title: "AI app sign-in", text: e.message });
+      },
+    );
+  }, [ready]);
+
+  const signText = async (text: string) => hex((await phantom()!.signMessage(new TextEncoder().encode(text), "utf8")).signature);
+
+  /** Connect an AI app: a new agent with the key made on the relay, then the owner's signature to hand it over. */
+  async function grantForApp(req: ConnectReq, f: GrantForm) {
+    let address: string;
+    try {
+      address = (await api<{ address: string }>(`/v1/sol/remote/requests/${req.id}/key`, { method: "POST" })).address;
+    } catch (e: any) {
+      toasts.show({ tone: "bad", title: "Can't connect", text: e.message });
+      return;
+    }
+    const agentId = crypto.getRandomValues(new Uint8Array(32));
+    const label = f.label.trim();
+    const ok = await run(`Granting ${label}`, async () => [
+      await program!.methods
+        .grant([...agentId], label, new PublicKey(address), new BN(Math.floor(Date.now() / 1000) + Number(f.days) * 86400), [
+          { mint: new PublicKey(usdc!.mint), maxPerPeriod: new BN(toRaw(f.cap, usdc!.decimals).toString()), cosignAbove: new BN(toRaw(f.cosign, usdc!.decimals).toString()), period: new BN(86400) },
+        ])
+        .accounts({ owner: owner!, wallet: new PublicKey(wallet) } as any)
+        .instruction(),
+    ], `${label} can spend up to ${f.cap} ${usdc!.symbol} a day.`, "Agent added");
+    if (!ok) return;
+    setBusy(`Granting ${label}`);
+    setPend({ stage: "work", step: `Sign in Phantom to connect ${req.client}` });
+    try {
+      const id = hex(agentId);
+      const signature = await signText(`Killswitch: connect ${req.client} to agent ${id} on Solana wallet ${wallet} (request ${req.id})`);
+      const r = await api<{ redirect: string }>(`/v1/sol/remote/requests/${req.id}/approve`, { method: "POST", body: JSON.stringify({ wallet, agentId: id, signature }) });
+      sessionStorage.removeItem(REQ_KEY);
+      setPend({ stage: "work", step: `Connected. Taking you back to ${req.client}` });
+      location.href = r.redirect;
+    } catch (e: any) {
+      const no = cancelled(e);
+      setPend({ stage: no ? "cancelled" : "failed", text: no ? `You closed it in Phantom. The agent exists, but ${req.client} isn't connected yet: sign again.` : e.message });
+      setBusy(null);
+      clearPendSoon();
+    }
+  }
+
+  async function declineApp(req: ConnectReq) {
+    sessionStorage.removeItem(REQ_KEY);
+    setSheet(null);
+    try {
+      const r = await api<{ redirect: string }>(`/v1/remote/requests/${req.id}/deny`, { method: "POST" });
+      location.href = r.redirect;
+    } catch {
+      toasts.show({ tone: "off", title: "Declined", text: `${req.client} was not connected.` });
+    }
+  }
+
   const guardianPaused = (a: SolAgent) => a.paused && ops.some((o) => o.agent_id === a.id && (o.status === "rejected" || o.source === "bypass"));
 
   // ---- screens
@@ -344,6 +418,7 @@ export function SolanaApp() {
       ? {
           cfg, usdc, owner, info, ops, held, busy, pend, wallets: wallets ?? [], wallet, theme,
           go, ask: setSheet, open: setPanel, decide, agentTx, grant, killAll, withdraw, faucet, createWallet, setWallet, disconnect, setTheme, guardianPaused,
+          grantForApp, declineApp, signText,
         }
       : null;
     const total = info && usdc ? units(info.balances[usdc.symbol] ?? "0", usdc.decimals) : null;

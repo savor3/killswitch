@@ -2,13 +2,16 @@
 // on Solana's data. Home, Agents, Activity, Settings; new agent, connect it, stop all, approve, remove, resume,
 // deposit, withdraw; one operation and one agent in the drawer.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Btn, Copy, Dialog, Drawer, Empty, Meter, Px, Seg, Sq, St, Tween, HoldButton, useArrivals, useLatest, useNow, type Tone } from "../kit";
-import { ago } from "../lib";
+import { Btn, Copy, Dialog, Drawer, Empty, Meter, Px, Seg, Sq, St, Tween, HoldButton, toasts, useArrivals, useLatest, useNow, type Tone } from "../kit";
+import { ago, api } from "../lib";
 import { Icon, agentState, dayKey, dayLabel, num, opState, plural, until, usd, when } from "../ui";
 import { Kv, Steps } from "../pages";
 import { vaultPda } from "../../../../shared/solana";
 import { PublicKey } from "@solana/web3.js";
-import { SOL_EXPLORER, opWhat, shortSol, units, type GrantForm, type SolAgent, type SolApp, type SolOp, type Theme } from "./types";
+import { SOL_EXPLORER, opWhat, shortSol, units, type ConnectReq, type GrantForm, type SolAgent, type SolApp, type SolOp, type Theme } from "./types";
+
+/** The hosted connector for claude.ai and ChatGPT on Solana. */
+const SOL_MCP_URL = `${location.origin}/v1/sol/mcp`;
 
 const stateOf = (o: SolOp) => opState(o as any);
 const agentStateOf = (a: SolAgent) => agentState(a as any);
@@ -543,6 +546,15 @@ export function SettingsPage({ app }: { app: SolApp }) {
           </Kv>
         </div>
       </Set>
+      <Set
+        title="Connected AI apps"
+        text="Assistants that use your wallet through a link (claude.ai, ChatGPT), each through its own agent with its own limits. Disconnecting cuts it off at once and destroys its key."
+      >
+        <div className="group kvs">
+          <Kv k="Connector link (claude.ai, ChatGPT → Settings → Connectors → Add)" mono={SOL_MCP_URL} />
+        </div>
+        <Connections app={app} />
+      </Set>
       <Set title="Network" text="Killswitch also runs on Base, with its own wallets and agents. Switching changes the network for this browser.">
         <div className="acts">
           <Btn kind="grey" size="sm" onClick={switchToBase}>Switch to Base</Btn>
@@ -571,6 +583,47 @@ export function SettingsPage({ app }: { app: SolApp }) {
   );
 }
 
+type Connection = { id: string; client: string; agentId: string; createdAt: number; lastUsed: number | null };
+
+function Connections({ app }: { app: SolApp }) {
+  const [list, setList] = useState<Connection[] | null>(null);
+  const [busy, setBusy] = useState("");
+  const load = () =>
+    api<{ connections: Connection[] }>(`/v1/sol/wallets/${app.wallet}/connections`)
+      .then((r) => setList(r.connections))
+      .catch(() => setList([]));
+  useEffect(() => {
+    load();
+  }, [app.wallet]);
+  const disconnect = async (x: Connection) => {
+    setBusy(x.id);
+    try {
+      const signature = await app.signText(`Killswitch: disconnect ${x.client} (${x.id}) from Solana wallet ${app.wallet}`);
+      await api(`/v1/sol/wallets/${app.wallet}/connections/${x.id}/revoke`, { method: "POST", body: JSON.stringify({ signature }) });
+      toasts.show({ tone: "ok", title: "Disconnected", text: `${x.client} can no longer use your wallet. Its agent key is destroyed.` });
+      load();
+    } catch (e: any) {
+      toasts.show({ tone: /reject|cancel/i.test(String(e?.message)) ? "off" : "bad", title: "Not disconnected", text: /reject|cancel/i.test(String(e?.message)) ? "You closed it in Phantom." : e.message });
+    } finally {
+      setBusy("");
+    }
+  };
+  if (list === null) return <p className="muted">Loading…</p>;
+  if (!list.length) return <p className="muted">No AI apps connected. Add the link above in claude.ai or ChatGPT to connect one.</p>;
+  const label = (id: string) => app.info.agents.find((a) => a.id === id)?.label ?? "agent";
+  return (
+    <div className="group kvs">
+      {list.map((x) => (
+        <Kv key={x.id} k={`${x.client} · ${label(x.agentId)} · ${x.lastUsed ? `used ${ago(x.lastUsed)}` : "not used yet"}`}>
+          <Btn kind="ghost" size="sm" busy={busy === x.id ? "Disconnecting" : null} disabled={!!busy} onClick={() => disconnect(x)}>
+            Disconnect
+          </Btn>
+        </Kv>
+      ))}
+    </div>
+  );
+}
+
 // ------------------------------------------------------------------ dialogs and drawers
 export function Flows({ app, sheet, panel }: { app: SolApp; sheet: any; panel: any }) {
   const close = () => app.ask(null);
@@ -580,6 +633,8 @@ export function Flows({ app, sheet, panel }: { app: SolApp; sheet: any; panel: a
       <OpPanel app={app} open={panel?.k === "op"} id={panel?.k === "op" ? panel.id : null} onClose={closePanel} />
       <AgentPanel app={app} open={panel?.k === "agent"} id={panel?.k === "agent" ? panel.id : null} onClose={closePanel} />
       <NewAgent app={app} open={sheet?.k === "new"} onClose={close} />
+      {/* an AI app signing in through the hosted connector: the same steps, for a new agent that app will use */}
+      <NewAgent app={app} open={sheet?.k === "connectApp"} forApp={sheet?.k === "connectApp" ? sheet.req : null} onClose={() => sheet?.k === "connectApp" && app.declineApp(sheet.req)} />
       <Connect app={app} open={sheet?.k === "connect"} c={sheet?.k === "connect" ? sheet.c : null} onClose={() => { close(); app.go("agents"); }} />
       <Kill app={app} open={sheet?.k === "kill"} onClose={close} />
       <Approve app={app} open={sheet?.k === "approve"} op={sheet?.k === "approve" ? sheet.op : null} onClose={close} />
@@ -625,26 +680,37 @@ const DAYS = [["1", "1 day"], ["7", "1 week"], ["30", "1 month"], ["90", "3 mont
 const CAPS = ["10", "50", "100", "500"];
 const BLANK: GrantForm = { label: "Payments bot", cap: "50", cosign: "20", days: "7" };
 
-function NewAgent({ app, open, onClose }: { app: SolApp; open: boolean; onClose: () => void }) {
+function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolApp; open: boolean; onClose: () => void; forApp?: ConnectReq | null }) {
+  const forApp = useLatest(forAppNow);
   const [step, setStep] = useState(1);
   const [f, setF] = useState<GrantForm>(BLANK);
   useEffect(() => {
     if (open) {
       setStep(1);
-      setF(BLANK);
+      // an AI app starts small, named after the app
+      setF(forAppNow ? { label: forAppNow.client.slice(0, 32), cap: "10", cosign: "5", days: "30" } : BLANK);
     }
   }, [open]);
   const sym = app.usdc.symbol;
   const valid = !!f.label.trim() && f.label.length <= 32 && Number(f.cap) > 0 && Number(f.cosign) >= 0 && Number(f.days) > 0;
   const busy = app.busy?.startsWith("Granting") ? "Waiting for signature" : null;
   return (
-    <Dialog open={open} onClose={busy ? undefined : onClose} wide label="Add an agent">
+    <Dialog open={open} onClose={busy ? undefined : onClose} wide label={forApp ? `Connect ${forApp.client}` : "Add an agent"}>
       <Steps n={step} labels={["Limits", "Review"]} />
       {step === 1 && (
         <>
-          <Head s="ok" label="New agent" title="Set the limits">
-            <p>The Killswitch program on Solana enforces these. The agent can't change them.</p>
-          </Head>
+          {forApp ? (
+            <Head s="hold" label="AI app wants access" title={<>Connect “{forApp.client}” to your wallet?</>}>
+              <p>
+                {forApp.client} ({forApp.redirectHost}) asks to use your wallet on Solana. It gets its own agent, with the limits
+                you set here, and nothing more. Not you? Decline.
+              </p>
+            </Head>
+          ) : (
+            <Head s="ok" label="New agent" title="Set the limits">
+              <p>The Killswitch program on Solana enforces these. The agent can't change them.</p>
+            </Head>
+          )}
           <label className="field">
             <span className="lbl">Name</span>
             <span className="input">
@@ -681,7 +747,7 @@ function NewAgent({ app, open, onClose }: { app: SolApp; open: boolean; onClose:
             <Seg full label="Access ends after" value={f.days} onChange={(d) => setF({ ...f, days: d })} options={DAYS.map(([d, l]) => ({ id: d, label: l }))} />
           </div>
           <div className="dialog-f">
-            <Btn kind="ghost" className="l" onClick={onClose}>Cancel</Btn>
+            <Btn kind="ghost" className="l" onClick={onClose}>{forApp ? "Decline" : "Cancel"}</Btn>
             <Btn kind="ink" arrow="→" disabled={!valid} onClick={() => setStep(2)}>Review</Btn>
           </div>
         </>
@@ -713,22 +779,36 @@ function NewAgent({ app, open, onClose }: { app: SolApp; open: boolean; onClose:
             <Sq s="hold" />
             <span>Single payments over ${f.cosign} get an extra guardian check. Unusual ones wait for your approval.</span>
           </div>
+          {forApp && (
+            <div className="note">
+              <Sq />
+              <span>
+                The agent's key is made and kept encrypted by Killswitch; {forApp.client} never sees it. Disconnect it any time in
+                Settings, or stop it with the kill switch.
+              </span>
+            </div>
+          )}
           <TxLine app={app} />
           <div className="dialog-f">
             <Btn kind="ghost" className="l" disabled={!!busy} onClick={() => setStep(1)}>Back</Btn>
-            <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => app.grant(f)}>
-              Sign &amp; create agent
+            <Btn kind="ink" arrow="→" busy={busy} disabled={!!app.busy} onClick={() => (forApp ? app.grantForApp(forApp, f) : app.grant(f))}>
+              {forApp ? <>Sign &amp; connect {forApp.client}</> : <>Sign &amp; create agent</>}
             </Btn>
           </div>
-          <p className="fine">You sign once with Phantom on Solana Devnet.</p>
+          <p className="fine">
+            {forApp
+              ? <>You sign twice with Phantom on Solana Devnet: once to create the agent, once to let {forApp.client} use it.</>
+              : <>You sign once with Phantom on Solana Devnet.</>}
+          </p>
         </>
       )}
     </Dialog>
   );
 }
 
-type Tab = "code" | "desktop" | "cursor" | "other" | "sdk";
+type Tab = "web" | "code" | "desktop" | "cursor" | "other" | "sdk";
 const TABS: { id: Tab; label: string }[] = [
+  { id: "web", label: "claude.ai or ChatGPT (link)" },
   { id: "code", label: "Claude Code" },
   { id: "desktop", label: "Claude Desktop" },
   { id: "cursor", label: "Cursor" },
@@ -758,6 +838,7 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
   const stdio = isWin ? { command: "cmd", args: ["/c", "npx", ...npx] } : { command: "npx", args: npx };
   const plain = { command: "npx", args: npx };
   const snippets: Record<Tab, (k: string) => string> = {
+    web: () => SOL_MCP_URL,
     code: (k) =>
       `${["user", "local"].map((s) => `claude mcp remove ${name} --scope ${s} ${isWin ? "2>$null" : "2>/dev/null"}`).join("; ")}; claude mcp add ${name} --scope user ${env(k).map(([n, v]) => `-e ${n}=${v}`).join(" ")} -- ${isWin ? "cmd /c npx" : "npx"} ${npx.join(" ")}; claude "check my wallet with ${name}"`,
     desktop: (k) => JSON.stringify({ mcpServers: { [name]: { ...stdio, env: envObj(k) } } }, null, 2),
@@ -776,6 +857,7 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
       ].join("\n"),
   };
   const help: Record<Tab, string> = {
+    web: "claude.ai → Settings → Connectors → Add custom connector, and paste this link (ChatGPT: Settings → Connectors, developer mode). You approve it in this app with Phantom, and that AI app gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid plan.",
     code: "One line: paste it in your terminal. It adds this agent under its own name and opens Claude on your wallet's status.",
     desktop: "Paste into Claude Desktop → Settings → Developer → Edit config, save, then quit and reopen Claude. Ask: “check my wallet”.",
     cursor: "Paste the JSON into ~/.cursor/mcp.json, then ask: “check my wallet”.",
@@ -805,11 +887,13 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
       </p>
       <div className="code">
         <div className="code-h">
-          <span className="lbl">{tab === "code" ? "Terminal" : tab === "sdk" ? "Environment" : "MCP config"}</span>
+          <span className="lbl">{tab === "web" ? "Connector link" : tab === "code" ? "Terminal" : tab === "sdk" ? "Environment" : "MCP config"}</span>
           <span className="acts">
-            <Btn kind="ghost" size="sm" onClick={() => setReveal(!reveal)}>
-              <Icon name="eye" size={14} /> {reveal ? "Hide key" : "Show key"}
-            </Btn>
+            {tab !== "web" && (
+              <Btn kind="ghost" size="sm" onClick={() => setReveal(!reveal)}>
+                <Icon name="eye" size={14} /> {reveal ? "Hide key" : "Show key"}
+              </Btn>
+            )}
             <Btn kind="ghost" size="sm" onClick={copy}>
               <Icon name={copied === tab ? "check" : "copy"} size={14} /> {copied === tab ? "Copied" : "Copy"}
             </Btn>

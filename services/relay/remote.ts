@@ -39,6 +39,11 @@ CREATE TABLE IF NOT EXISTS oauth_tokens (
 );
 CREATE INDEX IF NOT EXISTS oauth_tokens_connection ON oauth_tokens(connection_id);
 `);
+// which network a sign-in and its connection are for: base (the /mcp connector) or solana (/v1/sol/mcp)
+for (const t of ["oauth_requests", "mcp_connections"]) {
+  const cols = (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes("network")) db.exec(`ALTER TABLE ${t} ADD COLUMN network TEXT NOT NULL DEFAULT 'base'`);
+}
 
 const ACCESS_TTL = 3600; // 1 hour
 const REFRESH_TTL = 30 * 86400; // 30 days, rotated on every use
@@ -47,27 +52,30 @@ const REQUEST_TTL = 30 * 60; // the owner has 30 minutes to sign in and grant th
 const SCOPE = "wallet";
 
 type Client = { id: string; name: string; redirect_uris: string };
-type Request = {
+export type Request = {
   id: string; client_id: string; redirect_uri: string; code_challenge: string; state: string | null; scope: string | null;
-  created_at: number; key_address: string | null; key_sealed: string | null; done: number;
+  created_at: number; key_address: string | null; key_sealed: string | null; done: number; network: string;
 };
-type Connection = {
+export type Connection = {
   id: string; client_id: string; client_name: string; account: string; agent_id: string; key_address: string; key_sealed: string;
-  created_at: number; last_used: number | null; revoked_at: number | null;
+  created_at: number; last_used: number | null; revoked_at: number | null; network: string;
 };
+
+/** Other networks' hosted MCP (Solana): the path of their MCP endpoint, and the app page that grants an agent. */
+export const remoteNetworks: Record<string, { mcpPath: string; appHash: string }> = {};
 
 const rid = (n = 24) => randomBytes(n).toString("base64url");
 const sha256 = (s: string) => createHash("sha256").update(s).digest("base64url");
 
 /** This server's public address, as the assistant reached it (or KS_PUBLIC_URL). */
-function baseUrl(c: any): string {
+export function baseUrl(c: any): string {
   if (process.env.KS_PUBLIC_URL) return process.env.KS_PUBLIC_URL.replace(/\/$/, "");
   const proto = c.req.header("x-forwarded-proto") ?? new URL(c.req.url).protocol.replace(":", "");
   const host = c.req.header("x-forwarded-host") ?? c.req.header("host") ?? new URL(c.req.url).host;
   return `${proto}://${host}`;
 }
-const appUrl = (c: any) => process.env.KS_APP_URL ?? `${baseUrl(c)}/app/`;
-const internalRelay = () => `http://127.0.0.1:${process.env.KS_PORT ?? 8787}`;
+export const appUrl = (c: any) => process.env.KS_APP_URL ?? `${baseUrl(c)}/app/`;
+export const internalRelay = () => `http://127.0.0.1:${process.env.KS_PORT ?? 8787}`;
 
 /** Redirect URIs a client may register: https anywhere, http only on this machine (desktop and test clients). */
 function okRedirect(u: string) {
@@ -90,7 +98,7 @@ function withParams(uri: string, params: Record<string, string | null | undefine
 const oauthError = (c: any, status: number, error: string, description: string) =>
   c.json({ error, error_description: description }, status, { "cache-control": "no-store" });
 
-function issueTokens(conn: { id: string; client_id: string }) {
+export function issueTokens(conn: { id: string; client_id: string }) {
   const access = rid(32);
   const refresh = rid(32);
   const t = now();
@@ -193,30 +201,27 @@ export function mountRemote(app: Hono) {
     const fail = (error: string, d: string) => c.redirect(withParams(q.redirect_uri, { error, error_description: d, state: q.state }));
     if (q.response_type !== "code") return fail("unsupported_response_type", "only the code flow is supported");
     if (!q.code_challenge || q.code_challenge_method !== "S256") return fail("invalid_request", "PKCE with S256 is required");
-    if (q.resource && q.resource.replace(/\/$/, "") !== `${baseUrl(c)}/mcp`) return fail("invalid_target", "unknown resource");
+    const resource = (q.resource ?? "").replace(/\/$/, "");
+    const network = !resource || resource === `${baseUrl(c)}/mcp` ? "base" : Object.entries(remoteNetworks).find(([, n]) => resource === `${baseUrl(c)}${n.mcpPath}`)?.[0];
+    if (!network) return fail("invalid_target", "unknown resource");
     if (!keystoreReady()) return fail("temporarily_unavailable", "hosted connections are not enabled on this server");
     const id = rid(18);
-    db.prepare(`INSERT INTO oauth_requests (id, client_id, redirect_uri, code_challenge, state, scope, created_at) VALUES (?,?,?,?,?,?,?)`)
-      .run(id, client.id, q.redirect_uri, q.code_challenge, q.state ?? null, q.scope ?? SCOPE, now());
-    return c.redirect(`${appUrl(c)}#connect-app=${id}`);
+    db.prepare(`INSERT INTO oauth_requests (id, client_id, redirect_uri, code_challenge, state, scope, created_at, network) VALUES (?,?,?,?,?,?,?,?)`)
+      .run(id, client.id, q.redirect_uri, q.code_challenge, q.state ?? null, q.scope ?? SCOPE, now(), network);
+    return c.redirect(`${appUrl(c)}#${network === "base" ? "connect-app" : remoteNetworks[network].appHash}=${id}`);
   });
 
-  const openRequest = (id: string) => {
-    const r = db.prepare(`SELECT * FROM oauth_requests WHERE id = ?`).get(id) as Request | undefined;
-    if (!r || r.done || now() - r.created_at > REQUEST_TTL) throw new ClientError("this sign-in request has expired; start again from your AI app");
-    return r;
-  };
-  const clientOf = (r: Request) => db.prepare(`SELECT * FROM oauth_clients WHERE id = ?`).get(r.client_id) as Client;
 
   // the web app shows who is asking
   app.get("/v1/remote/requests/:id", (c) => {
     const r = openRequest(c.req.param("id"));
-    return c.json({ id: r.id, client: clientOf(r).name, redirectHost: new URL(r.redirect_uri).host, keyAddress: r.key_address, expiresAt: r.created_at + REQUEST_TTL });
+    return c.json({ id: r.id, client: clientOf(r).name, redirectHost: new URL(r.redirect_uri).host, keyAddress: r.key_address, expiresAt: r.created_at + REQUEST_TTL, network: r.network });
   });
 
   // the agent key for this connection: made here, once; the owner grants its address on-chain
   app.post("/v1/remote/requests/:id/key", (c) => {
     const r = openRequest(c.req.param("id"));
+    if (r.network !== "base") throw new ClientError(`this request is for ${r.network}`);
     if (r.key_address) return c.json({ address: r.key_address });
     const k = newAgentKey();
     db.prepare(`UPDATE oauth_requests SET key_address = ?, key_sealed = ? WHERE id = ?`).run(k.address, k.sealed, r.id);
@@ -226,6 +231,7 @@ export function mountRemote(app: Hono) {
   // the owner approves: their signature, and the agent on-chain must use the key made above
   app.post("/v1/remote/requests/:id/approve", async (c) => {
     const r = openRequest(c.req.param("id"));
+    if (r.network !== "base") throw new ClientError(`this request is for ${r.network}`);
     const b = await c.req.json<{ account: string; agentId: string; signature: string }>();
     if (!isAddress(b.account ?? "") || !isHex(b.agentId ?? "") || b.agentId.length !== 66) throw new ClientError("bad account or agent id");
     if (!r.key_address || !r.key_sealed) throw new ClientError("no agent key was made for this request");
@@ -241,13 +247,7 @@ export function mountRemote(app: Hono) {
     if (!agent.exists || agent.sessionKey.toLowerCase() !== r.key_address.toLowerCase()) {
       throw new ClientError("the agent on-chain does not use this connection's key; grant it first");
     }
-    const connId = rid(12);
-    db.prepare(`INSERT INTO mcp_connections (id, client_id, client_name, account, agent_id, key_address, key_sealed, created_at) VALUES (?,?,?,?,?,?,?,?)`)
-      .run(connId, client.id, client.name, account.toLowerCase(), b.agentId, r.key_address, r.key_sealed, now());
-    db.prepare(`UPDATE oauth_requests SET done = 1, key_sealed = NULL WHERE id = ?`).run(r.id);
-    const code = rid(32);
-    db.prepare(`INSERT INTO oauth_codes (hash, request_id, connection_id, expires_at) VALUES (?,?,?,?)`).run(sha256(code), r.id, connId, now() + CODE_TTL);
-    return c.json({ redirect: withParams(r.redirect_uri, { code, state: r.state, iss: baseUrl(c) }) });
+    return c.json({ redirect: completeRequest(c, r, account.toLowerCase(), b.agentId) });
   });
 
   app.post("/v1/remote/requests/:id/deny", (c) => {
@@ -315,6 +315,7 @@ export function mountRemote(app: Hono) {
     if (!row || row.expires_at < now()) return deny("the access token is invalid or expired");
     const conn = connection(row.connection_id);
     if (!conn) return deny("this connection was removed by the wallet owner");
+    if (conn.network !== "base") return deny(`this connection is for ${conn.network}: use ${baseUrl(c)}${remoteNetworks[conn.network]?.mcpPath ?? "/mcp"}`);
     db.prepare(`UPDATE mcp_connections SET last_used = ? WHERE id = ?`).run(now(), conn.id);
 
     const agent = createKillswitchAgent({
@@ -336,7 +337,7 @@ export function mountRemote(app: Hono) {
   app.get("/v1/accounts/:account/connections", (c) => {
     const account = c.req.param("account").toLowerCase();
     if (!isAddress(account)) throw new ClientError("bad address");
-    const rows = db.prepare(`SELECT * FROM mcp_connections WHERE account = ? AND revoked_at IS NULL ORDER BY created_at DESC`).all(account) as Connection[];
+    const rows = db.prepare(`SELECT * FROM mcp_connections WHERE account = ? AND network = 'base' AND revoked_at IS NULL ORDER BY created_at DESC`).all(account) as Connection[];
     return c.json({
       connections: rows.map((r) => ({
         id: r.id, client: r.client_name, agentId: r.agent_id, label: getLabel(r.account, r.agent_id) ?? "agent",
@@ -361,10 +362,49 @@ export function mountRemote(app: Hono) {
   });
 }
 
-function connection(id: string): Connection | null {
+export function connection(id: string): Connection | null {
   const c = db.prepare(`SELECT * FROM mcp_connections WHERE id = ?`).get(id) as Connection | undefined;
   return c && !c.revoked_at && c.key_sealed ? c : null;
 }
+
+/** A sign-in request still open (30 minutes), or a clear error. */
+export function openRequest(id: string): Request {
+  const r = db.prepare(`SELECT * FROM oauth_requests WHERE id = ?`).get(id) as Request | undefined;
+  if (!r || r.done || now() - r.created_at > REQUEST_TTL) throw new ClientError("this sign-in request has expired; start again from your AI app");
+  return r;
+}
+export const clientOf = (r: Request) => db.prepare(`SELECT * FROM oauth_clients WHERE id = ?`).get(r.client_id) as Client;
+
+/** The owner approved: the connection is made (it keeps the sealed key), and the assistant gets its one-time code. */
+export function completeRequest(c: any, r: Request, account: string, agentId: string): string {
+  const client = clientOf(r);
+  const connId = rid(12);
+  db.prepare(`INSERT INTO mcp_connections (id, client_id, client_name, account, agent_id, key_address, key_sealed, created_at, network) VALUES (?,?,?,?,?,?,?,?,?)`)
+    .run(connId, client.id, client.name, account, agentId, r.key_address, r.key_sealed, now(), r.network);
+  db.prepare(`UPDATE oauth_requests SET done = 1, key_sealed = NULL WHERE id = ?`).run(r.id);
+  const code = rid(32);
+  db.prepare(`INSERT INTO oauth_codes (hash, request_id, connection_id, expires_at) VALUES (?,?,?,?)`).run(sha256(code), r.id, connId, now() + CODE_TTL);
+  return withParams(r.redirect_uri, { code, state: r.state, iss: baseUrl(c) });
+}
+
+/** The connection behind a bearer token on an MCP request, or why not. */
+export function tokenConnection(token: string): { conn: Connection; row: { client_id: string; expires_at: number } } | { why: string } {
+  const row = db.prepare(`SELECT * FROM oauth_tokens WHERE hash = ? AND kind = 'access'`).get(sha256(token)) as
+    | { connection_id: string; client_id: string; expires_at: number }
+    | undefined;
+  if (!row || row.expires_at < now()) return { why: "the access token is invalid or expired" };
+  const conn = connection(row.connection_id);
+  if (!conn) return { why: "this connection was removed by the wallet owner" };
+  db.prepare(`UPDATE mcp_connections SET last_used = ? WHERE id = ?`).run(now(), conn.id);
+  return { conn, row };
+}
+
+/** Cut a connection off at once and shred its key. */
+export function revokeConnection(id: string) {
+  db.prepare(`UPDATE mcp_connections SET revoked_at = ?, key_sealed = '' WHERE id = ?`).run(now(), id);
+  db.prepare(`DELETE FROM oauth_tokens WHERE connection_id = ?`).run(id);
+}
+export const SCOPE_NAME = SCOPE;
 
 /** What the owner signs, in words, to connect an assistant (the web app builds the same text). */
 export const approveMessage = (client: string, agentId: string, account: string, requestId: string) =>

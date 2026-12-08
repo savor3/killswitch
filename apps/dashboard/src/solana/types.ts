@@ -25,9 +25,11 @@ export type Page = "home" | "agents" | "activity" | "settings";
 export type Theme = "system" | "light" | "dark";
 export type Created = { label: string; agentId: string; key: string };
 export type GrantForm = { label: string; cap: string; cosign: string; days: string };
+/** An AI app (claude.ai, ChatGPT) asking to connect through the hosted connector. */
+export type ConnectReq = { id: string; client: string; redirectHost: string; expiresAt: number };
 export type Sheet =
   | { k: "new" } | { k: "connect"; c: Created } | { k: "kill" } | { k: "approve"; op: SolOp } | { k: "remove"; a: SolAgent }
-  | { k: "resume"; a: SolAgent } | { k: "deposit" } | { k: "withdraw" };
+  | { k: "resume"; a: SolAgent } | { k: "deposit" } | { k: "withdraw" } | { k: "connectApp"; req: ConnectReq };
 export type Panel = { k: "op"; id: string } | { k: "agent"; id: string };
 export type Pend = { stage: "work"; step: string; hash?: string } | { stage: "failed" | "cancelled"; text: string };
 
@@ -40,6 +42,8 @@ export type SolApp = {
   grant: (f: GrantForm) => Promise<void>; killAll: () => Promise<void>; withdraw: (amount: string) => Promise<boolean>;
   faucet: () => Promise<void>; createWallet: () => Promise<void>; setWallet: (w: string) => void; disconnect: () => void;
   setTheme: (t: Theme) => void; guardianPaused: (a: SolAgent) => boolean;
+  grantForApp: (req: ConnectReq, f: GrantForm) => Promise<void>; declineApp: (req: ConnectReq) => Promise<void>;
+  signText: (text: string) => Promise<string>;
 };
 
 export const SOL_EXPLORER = (kind: "tx" | "address", v: string) => `https://explorer.solana.com/${kind}/${v}?cluster=devnet`;
