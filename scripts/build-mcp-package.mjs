@@ -13,7 +13,7 @@ await build({
   target: "node18",
   outfile,
   logLevel: "warning",
-  banner: { js: "#!/usr/bin/env node\nimport{createRequire}from'module';const require=createRequire(import.meta.url);" },
+  banner: { js: "#!/usr/bin/env node\nimport{createRequire}from'module';const require=createRequire(import.meta.url);import{fileURLToPath as __ks_f}from'url';import{dirname as __ks_d}from'path';const __filename=__ks_f(import.meta.url);const __dirname=__ks_d(__filename);" },
 });
 try { chmodSync(outfile, 0o755); } catch {}
 console.log(`built ${outfile}`);
