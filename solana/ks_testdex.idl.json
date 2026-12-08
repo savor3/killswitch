@@ -1,0 +1,304 @@
+{
+  "address": "HkbsnX7S8eKH5ad7rELJoUcP9CAAoq8oib97hsN6nCms",
+  "metadata": {
+    "name": "ks_testdex",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "Killswitch test exchange (devnet and tests only): two tokens at a fixed price the operator sets"
+  },
+  "instructions": [
+    {
+      "name": "init_pool",
+      "docs": [
+        "A pool for mint_a / mint_b: `num` raw units of b for every `den` raw units of a. Its token accounts are the",
+        "pool's associated token accounts (the operator fills them with plain transfers)."
+      ],
+      "discriminator": [
+        116,
+        233,
+        199,
+        204,
+        115,
+        159,
+        171,
+        36
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint_a"
+        },
+        {
+          "name": "mint_b"
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint_a"
+              },
+              {
+                "kind": "account",
+                "path": "mint_b"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "num",
+          "type": "u64"
+        },
+        {
+          "name": "den",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "raw_swap",
+      "docs": [
+        "TESTS ONLY: take `take` and give `give`, whatever the price (an exchange that misbehaves)."
+      ],
+      "discriminator": [
+        152,
+        18,
+        44,
+        64,
+        212,
+        134,
+        16,
+        22
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "signer": true
+        },
+        {
+          "name": "pool"
+        },
+        {
+          "name": "mint_in"
+        },
+        {
+          "name": "mint_out"
+        },
+        {
+          "name": "user_in",
+          "writable": true
+        },
+        {
+          "name": "user_out",
+          "writable": true
+        },
+        {
+          "name": "pool_in",
+          "writable": true
+        },
+        {
+          "name": "pool_out",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "take",
+          "type": "u64"
+        },
+        {
+          "name": "give",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "set_price",
+      "discriminator": [
+        16,
+        19,
+        182,
+        8,
+        149,
+        83,
+        72,
+        181
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true
+        },
+        {
+          "name": "pool",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "num",
+          "type": "u64"
+        },
+        {
+          "name": "den",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "swap",
+      "docs": [
+        "Swap `amount_in` of mint_in for at least `min_out` of mint_out, at the pool's price."
+      ],
+      "discriminator": [
+        248,
+        198,
+        158,
+        145,
+        225,
+        117,
+        135,
+        200
+      ],
+      "accounts": [
+        {
+          "name": "user",
+          "signer": true
+        },
+        {
+          "name": "pool"
+        },
+        {
+          "name": "mint_in"
+        },
+        {
+          "name": "mint_out"
+        },
+        {
+          "name": "user_in",
+          "writable": true
+        },
+        {
+          "name": "user_out",
+          "writable": true
+        },
+        {
+          "name": "pool_in",
+          "writable": true
+        },
+        {
+          "name": "pool_out",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_out",
+          "type": "u64"
+        }
+      ]
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Pool",
+      "discriminator": [
+        241,
+        154,
+        109,
+        4,
+        17,
+        177,
+        109,
+        188
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "BadPrice",
+      "msg": "price must be more than zero"
+    },
+    {
+      "code": 6001,
+      "name": "NotAdmin",
+      "msg": "only the pool's operator can do this"
+    },
+    {
+      "code": 6002,
+      "name": "Slippage",
+      "msg": "would return less than the minimum"
+    },
+    {
+      "code": 6003,
+      "name": "WrongPool",
+      "msg": "these tokens aren't this pool's"
+    }
+  ],
+  "types": [
+    {
+      "name": "Pool",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint_a",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint_b",
+            "type": "pubkey"
+          },
+          {
+            "name": "num",
+            "type": "u64"
+          },
+          {
+            "name": "den",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    }
+  ]
+}

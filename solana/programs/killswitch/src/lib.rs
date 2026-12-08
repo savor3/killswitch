@@ -8,7 +8,12 @@
 //! - an agent signs each payment request with its own key (off-chain, ed25519); anyone (the relay) submits it and pays
 //!   the network fee, so the agent needs no SOL; a one-time nonce and a deadline stop replays.
 //! Money sits in token accounts owned by the wallet's vault address (a program address no one holds a key for).
+//! Swaps (trading, auto-buy): the owner lets an agent swap through one exchange program, into tokens it names. The
+//! agent signs "at most X of A for at least Y of B"; the wallet is measured before and after the exchange runs: no
+//! more than X of A spent (and within A's cap), at least Y of B received, no other token account of the wallet
+//! touched, no approval or close right left behind.
 use anchor_lang::prelude::*;
+use anchor_lang::solana_program::{instruction::{AccountMeta, Instruction}, program::invoke_signed};
 use solana_instructions_sysvar::{load_current_index_checked, load_instruction_at_checked};
 use anchor_spl::token_interface::{self, Mint, TokenAccount, TokenInterface, TransferChecked};
 
@@ -17,6 +22,11 @@ declare_id!("2XD6xabuMTXWXv6YSiJYVGf9EJiQRQCKEhq4UaTHJxf7");
 pub const WALLET_SEED: &[u8] = b"wallet";
 pub const VAULT_SEED: &[u8] = b"vault";
 pub const AGENT_SEED: &[u8] = b"agent";
+pub const SWAP_SEED: &[u8] = b"swap";
+/// how many tokens an agent may be allowed to buy
+pub const MAX_BUY_MINTS: usize = 4;
+/// Domain tag of the message an agent signs for one swap.
+pub const SWAP_TAG: &[u8; 16] = b"KILLSWITCH_SW_V1";
 pub const MAX_LIMITS: usize = 4;
 pub const MAX_LABEL: usize = 32;
 /// Domain tag of the message an agent signs for one payment.
@@ -197,6 +207,132 @@ pub mod killswitch {
         emit!(AgentPaid { wallet: wkey, agent_id: a.agent_id, mint, to, amount, nonce, cosigned, submitter: ctx.accounts.submitter.key() });
         Ok(())
     }
+
+    /// Let an agent swap: through `dex_program` only, buying only `buy_mints` (what it pays with is limited by its caps).
+    /// An empty list turns swapping off. Owner only.
+    pub fn set_swap(ctx: Context<SetSwap>, agent_id: [u8; 32], dex_program: Pubkey, buy_mints: Vec<Pubkey>) -> Result<()> {
+        require!(buy_mints.len() <= MAX_BUY_MINTS, KsError::TooMany);
+        let r = &mut ctx.accounts.swap_rules;
+        r.wallet = ctx.accounts.wallet.key();
+        r.agent_id = agent_id;
+        r.dex_program = dex_program;
+        r.buy_mints = buy_mints;
+        r.bump = ctx.bumps.swap_rules;
+        emit!(SwapRulesSet { wallet: r.wallet, agent_id, dex_program, buy_mints: r.buy_mints.clone() });
+        Ok(())
+    }
+
+    /// An agent's swap: at most `amount_in` of `in_mint` for at least `min_out` of `out_mint`, through the exchange the
+    /// owner allowed (its instruction is `dex_data`, its accounts the remaining accounts; the vault signs it). The
+    /// agent signed the request; the wallet is measured before and after.
+    pub fn agent_swap<'info>(ctx: Context<'info, AgentSwap<'info>>, amount_in: u64, min_out: u64, nonce: u64, deadline: i64, dex_data: Vec<u8>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let wkey = ctx.accounts.wallet.key();
+        let (w_epoch, w_guardian, vault_bump) = (ctx.accounts.wallet.epoch, ctx.accounts.wallet.guardian, ctx.accounts.wallet.vault_bump);
+        let in_mint = ctx.accounts.in_mint.key();
+        let out_mint = ctx.accounts.out_mint.key();
+        let dex = ctx.accounts.dex_program.key();
+        require!(in_mint != out_mint, KsError::SameToken);
+        require!(amount_in > 0 && min_out > 0, KsError::ZeroAmount);
+        require!(ctx.accounts.dex_program.executable, KsError::SwapNotAllowed);
+        {
+            let r = &ctx.accounts.swap_rules;
+            require_keys_eq!(dex, r.dex_program, KsError::SwapNotAllowed);
+            require!(r.buy_mints.contains(&out_mint), KsError::SwapNotAllowed);
+        }
+        let agent_id;
+        {
+            let a = &mut ctx.accounts.agent;
+            require!(a.exists, KsError::UnknownAgent);
+            require!(a.epoch == w_epoch, KsError::AgentKilled);
+            require!(!a.paused, KsError::AgentIsPaused);
+            require!(now <= a.valid_until, KsError::PermissionExpired);
+            require!(now <= deadline, KsError::DeadlinePassed);
+            require!(nonce == a.nonce, KsError::BadNonce);
+            let msg = swap_message(&wkey, &a.agent_id, &in_mint, &out_mint, amount_in, min_out, &dex, nonce, deadline);
+            verify_previous_ed25519(&ctx.accounts.instructions, &a.session_key, &msg)?;
+            a.nonce = a.nonce.checked_add(1).unwrap();
+            agent_id = a.agent_id;
+            // what it pays with must be capped; above the co-sign line the guardian signs too
+            let l = a.limits.iter().find(|l| l.mint == in_mint).ok_or(KsError::TokenNotAllowed)?;
+            if amount_in > l.cosign_above {
+                match &ctx.accounts.guardian {
+                    Some(g) if g.key() == w_guardian => {}
+                    _ => return err!(KsError::CosignRequired),
+                }
+            }
+        }
+
+        // the exchange may only see the wallet's two token accounts of this swap
+        let vault = ctx.accounts.vault.key();
+        let (vin, vout) = (ctx.accounts.vault_in.key(), ctx.accounts.vault_out.key());
+        for acc in ctx.remaining_accounts.iter() {
+            let token_owned = *acc.owner == anchor_spl::token::ID || *acc.owner == anchor_spl::token_2022::ID;
+            if token_owned && acc.data_len() >= 165 && acc.key() != vin && acc.key() != vout {
+                let d = acc.try_borrow_data()?;
+                require!(&d[32..64] != vault.as_ref(), KsError::ForeignVaultAccount);
+            }
+        }
+
+        let before_in = ctx.accounts.vault_in.amount;
+        let before_out = ctx.accounts.vault_out.amount;
+        let metas: Vec<AccountMeta> = ctx
+            .remaining_accounts
+            .iter()
+            .map(|a| AccountMeta { pubkey: a.key(), is_signer: a.is_signer || a.key() == vault, is_writable: a.is_writable })
+            .collect();
+        let mut infos: Vec<AccountInfo<'info>> = ctx.remaining_accounts.to_vec();
+        infos.push(ctx.accounts.dex_program.to_account_info());
+        let seeds: &[&[u8]] = &[VAULT_SEED, wkey.as_ref(), &[vault_bump]];
+        invoke_signed(&Instruction { program_id: dex, accounts: metas, data: dex_data }, &infos, &[seeds])?;
+
+        // measured after
+        ctx.accounts.vault_in.reload()?;
+        ctx.accounts.vault_out.reload()?;
+        for t in [&ctx.accounts.vault_in, &ctx.accounts.vault_out] {
+            require_keys_eq!(t.owner, vault, KsError::SwapTamper);
+            require!(t.delegate.is_none() && t.close_authority.is_none(), KsError::SwapTamper);
+        }
+        let spent = before_in.checked_sub(ctx.accounts.vault_in.amount).ok_or(KsError::SwapTamper)?;
+        let got = ctx.accounts.vault_out.amount.checked_sub(before_out).ok_or(KsError::SwapTamper)?;
+        require!(spent <= amount_in, KsError::SwapOverspent);
+        require!(got >= min_out, KsError::SwapTooLittle);
+
+        // the cap, on what was really spent
+        let a = &mut ctx.accounts.agent;
+        let l = a.limits.iter_mut().find(|l| l.mint == in_mint).ok_or(KsError::TokenNotAllowed)?;
+        if now >= l.window_start.saturating_add(l.period) {
+            l.window_start = now;
+            l.used = 0;
+        }
+        let used = l.used.checked_add(spent).ok_or(KsError::CapExceeded)?;
+        require!(used <= l.max_per_period, KsError::CapExceeded);
+        l.used = used;
+        emit!(AgentSwapped {
+            wallet: wkey, agent_id, in_mint, out_mint, spent, got, nonce,
+            cosigned: ctx.accounts.guardian.is_some(), submitter: ctx.accounts.submitter.key(),
+        });
+        Ok(())
+    }
+}
+
+/// The exact bytes an agent signs for one swap:
+/// tag | program | wallet | agent | in_mint | out_mint | amount_in | min_out | exchange program | nonce | deadline.
+#[allow(clippy::too_many_arguments)]
+pub fn swap_message(wallet: &Pubkey, agent_id: &[u8; 32], in_mint: &Pubkey, out_mint: &Pubkey, amount_in: u64, min_out: u64, dex: &Pubkey, nonce: u64, deadline: i64) -> Vec<u8> {
+    let mut m = Vec::with_capacity(16 + 32 * 6 + 32);
+    m.extend_from_slice(SWAP_TAG);
+    m.extend_from_slice(crate::ID.as_ref());
+    m.extend_from_slice(wallet.as_ref());
+    m.extend_from_slice(agent_id);
+    m.extend_from_slice(in_mint.as_ref());
+    m.extend_from_slice(out_mint.as_ref());
+    m.extend_from_slice(&amount_in.to_le_bytes());
+    m.extend_from_slice(&min_out.to_le_bytes());
+    m.extend_from_slice(dex.as_ref());
+    m.extend_from_slice(&nonce.to_le_bytes());
+    m.extend_from_slice(&deadline.to_le_bytes());
+    m
 }
 
 /// The exact bytes an agent signs for one payment: tag | program | wallet | agent | mint | to | amount | nonce | deadline.
@@ -274,6 +410,18 @@ pub struct Limit {
     pub period: i64,
     pub window_start: i64,
     pub used: u64,
+}
+
+/// What an agent may swap into, and through which exchange (absent: no swapping).
+#[account]
+#[derive(InitSpace)]
+pub struct SwapRules {
+    pub wallet: Pubkey,
+    pub agent_id: [u8; 32],
+    pub dex_program: Pubkey,
+    #[max_len(MAX_BUY_MINTS)]
+    pub buy_mints: Vec<Pubkey>,
+    pub bump: u8,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
@@ -371,6 +519,46 @@ pub struct AgentTransfer<'info> {
     pub token_program: Interface<'info, TokenInterface>,
 }
 
+#[derive(Accounts)]
+#[instruction(agent_id: [u8; 32])]
+pub struct SetSwap<'info> {
+    #[account(mut)]
+    pub owner: Signer<'info>,
+    #[account(has_one = owner @ KsError::NotOwner)]
+    pub wallet: Account<'info, Wallet>,
+    #[account(init_if_needed, payer = owner, space = 8 + SwapRules::INIT_SPACE, seeds = [SWAP_SEED, wallet.key().as_ref(), agent_id.as_ref()], bump)]
+    pub swap_rules: Account<'info, SwapRules>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct AgentSwap<'info> {
+    /// whoever submits (the relay) and pays the network fee; no authority comes from it
+    #[account(mut)]
+    pub submitter: Signer<'info>,
+    pub wallet: Account<'info, Wallet>,
+    #[account(mut, has_one = wallet, seeds = [AGENT_SEED, wallet.key().as_ref(), agent.agent_id.as_ref()], bump = agent.bump)]
+    pub agent: Account<'info, Agent>,
+    #[account(has_one = wallet, seeds = [SWAP_SEED, wallet.key().as_ref(), agent.agent_id.as_ref()], bump = swap_rules.bump)]
+    pub swap_rules: Account<'info, SwapRules>,
+    /// CHECK: the wallet's vault address (no data), owner of its token accounts; signs the exchange's instruction
+    #[account(seeds = [VAULT_SEED, wallet.key().as_ref()], bump = wallet.vault_bump)]
+    pub vault: UncheckedAccount<'info>,
+    pub in_mint: InterfaceAccount<'info, Mint>,
+    pub out_mint: InterfaceAccount<'info, Mint>,
+    #[account(mut, token::mint = in_mint, token::authority = vault)]
+    pub vault_in: InterfaceAccount<'info, TokenAccount>,
+    #[account(mut, token::mint = out_mint, token::authority = vault)]
+    pub vault_out: InterfaceAccount<'info, TokenAccount>,
+    /// CHECK: must be the exchange program the owner allowed (checked against swap_rules)
+    pub dex_program: UncheckedAccount<'info>,
+    /// the guardian, when it co-signs a swap above the agent's co-sign line
+    pub guardian: Option<Signer<'info>>,
+    /// CHECK: the instructions sysvar, to read the ed25519 verification before this instruction
+    #[account(address = solana_instructions_sysvar::ID)]
+    pub instructions: UncheckedAccount<'info>,
+}
+
 // ------------------------------------------------------------------ events
 #[event]
 pub struct WalletCreated { pub wallet: Pubkey, pub owner: Pubkey, pub guardian: Pubkey }
@@ -386,6 +574,10 @@ pub struct AgentUnpaused { pub wallet: Pubkey, pub agent_id: [u8; 32] }
 pub struct KilledAll { pub wallet: Pubkey, pub epoch: u64 }
 #[event]
 pub struct GuardianChanged { pub wallet: Pubkey, pub guardian: Pubkey }
+#[event]
+pub struct SwapRulesSet { pub wallet: Pubkey, pub agent_id: [u8; 32], pub dex_program: Pubkey, pub buy_mints: Vec<Pubkey> }
+#[event]
+pub struct AgentSwapped { pub wallet: Pubkey, pub agent_id: [u8; 32], pub in_mint: Pubkey, pub out_mint: Pubkey, pub spent: u64, pub got: u64, pub nonce: u64, pub cosigned: bool, pub submitter: Pubkey }
 #[event]
 pub struct AgentPaid { pub wallet: Pubkey, pub agent_id: [u8; 32], pub mint: Pubkey, pub to: Pubkey, pub amount: u64, pub nonce: u64, pub cosigned: bool, pub submitter: Pubkey }
 
@@ -428,4 +620,16 @@ pub enum KsError {
     BadPeriod,
     #[msg("a token is listed twice")]
     DuplicateMint,
+    #[msg("this agent may not make this swap (exchange or token not allowed)")]
+    SwapNotAllowed,
+    #[msg("a swap needs two different tokens")]
+    SameToken,
+    #[msg("the exchange was given another of the wallet's token accounts")]
+    ForeignVaultAccount,
+    #[msg("the exchange spent more than the agent allowed")]
+    SwapOverspent,
+    #[msg("the swap returned less than the minimum")]
+    SwapTooLittle,
+    #[msg("the exchange changed the wallet's token accounts")]
+    SwapTamper,
 }

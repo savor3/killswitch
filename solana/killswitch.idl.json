@@ -8,6 +8,165 @@
   },
   "instructions": [
     {
+      "name": "agent_swap",
+      "docs": [
+        "An agent's swap: at most `amount_in` of `in_mint` for at least `min_out` of `out_mint`, through the exchange the",
+        "owner allowed (its instruction is `dex_data`, its accounts the remaining accounts; the vault signs it). The",
+        "agent signed the request; the wallet is measured before and after."
+      ],
+      "discriminator": [
+        128,
+        105,
+        231,
+        118,
+        169,
+        160,
+        105,
+        108
+      ],
+      "accounts": [
+        {
+          "name": "submitter",
+          "docs": [
+            "whoever submits (the relay) and pays the network fee; no authority comes from it"
+          ],
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "wallet",
+          "relations": [
+            "agent",
+            "swap_rules"
+          ]
+        },
+        {
+          "name": "agent",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  97,
+                  103,
+                  101,
+                  110,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "agent.agent_id",
+                "account": "Agent"
+              }
+            ]
+          }
+        },
+        {
+          "name": "swap_rules",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  119,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "agent.agent_id",
+                "account": "Agent"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "in_mint"
+        },
+        {
+          "name": "out_mint"
+        },
+        {
+          "name": "vault_in",
+          "writable": true
+        },
+        {
+          "name": "vault_out",
+          "writable": true
+        },
+        {
+          "name": "dex_program"
+        },
+        {
+          "name": "guardian",
+          "docs": [
+            "the guardian, when it co-signs a swap above the agent's co-sign line"
+          ],
+          "signer": true,
+          "optional": true
+        },
+        {
+          "name": "instructions",
+          "address": "Sysvar1nstructions1111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount_in",
+          "type": "u64"
+        },
+        {
+          "name": "min_out",
+          "type": "u64"
+        },
+        {
+          "name": "nonce",
+          "type": "u64"
+        },
+        {
+          "name": "deadline",
+          "type": "i64"
+        },
+        {
+          "name": "dex_data",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
       "name": "agent_transfer",
       "docs": [
         "An agent's payment: `amount` of `mint` from the wallet to `to`. The agent signed the request (the ed25519",
@@ -493,6 +652,86 @@
       ]
     },
     {
+      "name": "set_swap",
+      "docs": [
+        "Let an agent swap: through `dex_program` only, buying only `buy_mints` (what it pays with is limited by its caps).",
+        "An empty list turns swapping off. Owner only."
+      ],
+      "discriminator": [
+        137,
+        100,
+        88,
+        128,
+        10,
+        173,
+        10,
+        6
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "wallet"
+          ]
+        },
+        {
+          "name": "wallet"
+        },
+        {
+          "name": "swap_rules",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  119,
+                  97,
+                  112
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "arg",
+                "path": "agent_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "agent_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "dex_program",
+          "type": "pubkey"
+        },
+        {
+          "name": "buy_mints",
+          "type": {
+            "vec": "pubkey"
+          }
+        }
+      ]
+    },
+    {
       "name": "unpause",
       "docs": [
         "Only the owner can start an agent again: the guardian can stop, never start."
@@ -541,6 +780,19 @@
         197,
         86,
         7
+      ]
+    },
+    {
+      "name": "SwapRules",
+      "discriminator": [
+        84,
+        122,
+        62,
+        98,
+        159,
+        116,
+        15,
+        234
       ]
     },
     {
@@ -611,6 +863,19 @@
       ]
     },
     {
+      "name": "AgentSwapped",
+      "discriminator": [
+        162,
+        58,
+        167,
+        141,
+        45,
+        73,
+        85,
+        176
+      ]
+    },
+    {
       "name": "AgentUnpaused",
       "discriminator": [
         156,
@@ -647,6 +912,19 @@
         30,
         53,
         93
+      ]
+    },
+    {
+      "name": "SwapRulesSet",
+      "discriminator": [
+        46,
+        62,
+        113,
+        170,
+        51,
+        44,
+        64,
+        118
       ]
     },
     {
@@ -753,6 +1031,36 @@
       "code": 6017,
       "name": "DuplicateMint",
       "msg": "a token is listed twice"
+    },
+    {
+      "code": 6018,
+      "name": "SwapNotAllowed",
+      "msg": "this agent may not make this swap (exchange or token not allowed)"
+    },
+    {
+      "code": 6019,
+      "name": "SameToken",
+      "msg": "a swap needs two different tokens"
+    },
+    {
+      "code": 6020,
+      "name": "ForeignVaultAccount",
+      "msg": "the exchange was given another of the wallet's token accounts"
+    },
+    {
+      "code": 6021,
+      "name": "SwapOverspent",
+      "msg": "the exchange spent more than the agent allowed"
+    },
+    {
+      "code": 6022,
+      "name": "SwapTooLittle",
+      "msg": "the swap returned less than the minimum"
+    },
+    {
+      "code": 6023,
+      "name": "SwapTamper",
+      "msg": "the exchange changed the wallet's token accounts"
     }
   ],
   "types": [
@@ -940,6 +1248,55 @@
       }
     },
     {
+      "name": "AgentSwapped",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "agent_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "in_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "out_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "spent",
+            "type": "u64"
+          },
+          {
+            "name": "got",
+            "type": "u64"
+          },
+          {
+            "name": "nonce",
+            "type": "u64"
+          },
+          {
+            "name": "cosigned",
+            "type": "bool"
+          },
+          {
+            "name": "submitter",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
       "name": "AgentUnpaused",
       "type": {
         "kind": "struct",
@@ -1047,6 +1404,75 @@
           {
             "name": "period",
             "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SwapRules",
+      "docs": [
+        "What an agent may swap into, and through which exchange (absent: no swapping)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "agent_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "dex_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "buy_mints",
+            "type": {
+              "vec": "pubkey"
+            }
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "SwapRulesSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "agent_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "dex_program",
+            "type": "pubkey"
+          },
+          {
+            "name": "buy_mints",
+            "type": {
+              "vec": "pubkey"
+            }
           }
         ]
       }

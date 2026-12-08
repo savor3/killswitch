@@ -6,9 +6,11 @@ skip-lint = false
 
 [programs.localnet]
 killswitch = "2XD6xabuMTXWXv6YSiJYVGf9EJiQRQCKEhq4UaTHJxf7"
+ks_testdex = "HkbsnX7S8eKH5ad7rELJoUcP9CAAoq8oib97hsN6nCms"
 
 [programs.devnet]
 killswitch = "2XD6xabuMTXWXv6YSiJYVGf9EJiQRQCKEhq4UaTHJxf7"
+ks_testdex = "HkbsnX7S8eKH5ad7rELJoUcP9CAAoq8oib97hsN6nCms"
 
 [provider]
 cluster = "localnet"

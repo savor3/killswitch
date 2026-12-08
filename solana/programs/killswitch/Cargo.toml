@@ -26,6 +26,7 @@ anchor-spl = "1.2.2"
 solana-instructions-sysvar = "3.0.1"
 
 [dev-dependencies]
+ks_testdex = { path = "../ks_testdex", features = ["no-entrypoint"] }
 litesvm = { version = "0.15.0", features = ["precompiles"] }
 litesvm-token = "0.15.0"
 solana-clock = "3.1.1"
