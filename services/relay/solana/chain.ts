@@ -3,8 +3,8 @@
 // case-sensitive base58: never lowercase them.
 import { readFileSync } from "node:fs";
 import anchor from "@anchor-lang/core";
-import { Connection, Keypair, PublicKey, Transaction, sendAndConfirmTransaction } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID, getAccount, getAssociatedTokenAddressSync, getOrCreateAssociatedTokenAccount, mintTo } from "@solana/spl-token";
+import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction, sendAndConfirmTransaction } from "@solana/web3.js";
+import { TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAccount, getAssociatedTokenAddressSync, getOrCreateAssociatedTokenAccount, mintTo } from "@solana/spl-token";
 import { KILLSWITCH_SOLANA_IDL, agentPda, ed25519Instruction, opMessage, vaultPda } from "../../../shared/solana.js";
 
 const { AnchorProvider, BN, Program, Wallet } = anchor;
@@ -168,6 +168,26 @@ export function submitTransfer(r: TransferRequest, cosign: boolean): Promise<str
 export function guardianPause(wallet: PublicKey, agent: PublicKey): Promise<string> {
   return serial(() => program.methods.pause().accounts({ signer: guardian.publicKey, wallet, agent } as any).signers([guardian]).rpc());
 }
+
+/** A person's token account for a mint (their associated token account): created by the relayer if it doesn't exist
+ *  yet, so an agent can pay someone who has never held the token. Returns the account. */
+export function ensureTokenAccount(mint: PublicKey, person: PublicKey): Promise<PublicKey> {
+  const ata = getAssociatedTokenAddressSync(mint, person, true);
+  return serial(async () => {
+    if (await conn.getAccountInfo(ata)) return ata;
+    const tx = new Transaction().add(createAssociatedTokenAccountIdempotentInstruction(relayer.publicKey, ata, person, mint));
+    await sendAndConfirmTransaction(conn, tx, [relayer], { commitment: "confirmed" });
+    return ata;
+  });
+}
+
+/** Testnet: a little SOL for a new owner, so their wallet app can pay for creating a wallet and granting agents. */
+export function sendSol(to: PublicKey, sol: number): Promise<string> {
+  return serial(() =>
+    sendAndConfirmTransaction(conn, new Transaction().add(SystemProgram.transfer({ fromPubkey: relayer.publicKey, toPubkey: to, lamports: Math.round(sol * LAMPORTS_PER_SOL) })), [relayer], { commitment: "confirmed" }),
+  );
+}
+export const solBalance = async (who: PublicKey) => (await conn.getBalance(who)) / LAMPORTS_PER_SOL;
 
 /** Testnet: mint test tokens into a wallet's vault (the relayer is the test token's mint authority). */
 export function faucet(wallet: PublicKey, token: SolToken, amount: bigint): Promise<string> {

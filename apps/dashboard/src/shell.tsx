@@ -43,6 +43,12 @@ export function Side({ page, go, held, cfg, owner, accounts, account, setAccount
           <i aria-hidden="true" />
           {netName(cfg)}
         </span>
+        <button
+          type="button" className="link" style={{ fontSize: 12, marginLeft: 8 }} title="Open Killswitch on Solana (devnet)"
+          onClick={() => { localStorage.setItem("ks.network", "solana"); location.reload(); }}
+        >
+          Solana
+        </button>
       </div>
       <WalletSwitch accounts={accounts} account={account} setAccount={setAccount} total={total} busy={busy} onCreate={onCreate} />
       <Nav page={page} go={go} held={held} />

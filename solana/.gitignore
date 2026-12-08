@@ -2,3 +2,7 @@ target/
 .anchor/
 node_modules/
 test-ledger/
+
+# never commit RPC keys
+solana-rpc.txt
+*.env

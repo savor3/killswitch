@@ -3,7 +3,8 @@
 // the relay. Mounted only when KS_SOLANA_DEPLOYMENT is set.
 import type { Hono } from "hono";
 import anchor from "@anchor-lang/core";
-import { PublicKey } from "@solana/web3.js";
+import { ComputeBudgetProgram, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { ASSOCIATED_TOKEN_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { ClientError } from "../guardian.js";
 import * as sol from "./chain.js";
 import * as guard from "./guardian.js";
@@ -80,6 +81,50 @@ export function mountSolana(app: Hono) {
     const body = await c.req.json().catch(() => ({}));
     if (typeof body.approve !== "boolean" || !body.signature) throw new ClientError("approve (true/false) and signature are required");
     return send(c, await guard.decide(c.req.param("id"), body.approve, String(body.signature)));
+  });
+
+  // The app builds the owner's transactions (create wallet, add agent, pause, …), Phantom signs them, and the relay
+  // sends them through its own Solana connection, so the browser never needs an RPC (or our RPC key). Only
+  // Killswitch-related transactions, fully signed, are forwarded; the owner pays the fee.
+  app.get("/v1/sol/blockhash", async (c) => send(c, await sol.conn.getLatestBlockhash("confirmed")));
+  const allowed = [sol.program.programId, SystemProgram.programId, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, ComputeBudgetProgram.programId];
+  app.post("/v1/sol/tx", async (c) => {
+    const body = await c.req.json().catch(() => ({}));
+    let tx: Transaction;
+    try {
+      tx = Transaction.from(Buffer.from(String(body.tx ?? ""), "base64"));
+    } catch {
+      throw new ClientError("not a Solana transaction");
+    }
+    if (!tx.instructions.some((i) => i.programId.equals(sol.program.programId))) throw new ClientError("only Killswitch transactions are sent");
+    if (tx.instructions.some((i) => !allowed.some((p) => p.equals(i.programId)))) throw new ClientError("unexpected program in the transaction");
+    if (!tx.verifySignatures()) throw new ClientError("the transaction is not fully signed");
+    const raw = tx.serialize();
+    let sig: string;
+    try {
+      sig = await sol.conn.sendRawTransaction(raw, { preflightCommitment: "confirmed" });
+    } catch (e: any) {
+      const pe = sol.programError(e?.logs ?? e?.transactionLogs, String(e?.message ?? e).split(String.fromCharCode(10))[0]);
+      throw new ClientError(pe.human);
+    }
+    const res = await sol.conn.confirmTransaction({ signature: sig, blockhash: tx.recentBlockhash!, lastValidBlockHeight: Number(body.lastValidBlockHeight ?? 0) || (await sol.conn.getBlockHeight()) + 150 }, "confirmed");
+    if (res.value.err) throw new ClientError(`failed on-chain: ${JSON.stringify(res.value.err)}`);
+    return send(c, { tx: sig });
+  });
+
+  // testnet only: a little SOL for a new owner (once per address and per visitor a day), so Phantom can sign
+  const dripped = new Map<string, number>();
+  app.post("/v1/sol/gas", async (c) => {
+    if (sol.solDep.cluster === "mainnet-beta") throw new ClientError("no gas drip on mainnet");
+    const body = await c.req.json().catch(() => ({}));
+    const to = key(String(body.address ?? ""), "address");
+    if ((await sol.solBalance(to)) >= 0.02) return send(c, { sent: false, reason: "already has enough SOL" });
+    const ip = c.req.header("x-real-ip")?.trim() || "local";
+    const day = 86_400_000, t = Date.now();
+    const ks = [to.toBase58(), `ip:${ip}`];
+    if (ks.some((k) => (dripped.get(k) ?? 0) > t - day)) throw new ClientError("already sent test SOL in the last 24 hours");
+    for (const k of ks) dripped.set(k, t);
+    return send(c, { sent: true, sol: 0.05, tx: await sol.sendSol(to, 0.05) });
   });
 
   // testnet only: 1,000 of a faucet token into a wallet's vault, once per wallet per day

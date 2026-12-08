@@ -18,6 +18,8 @@ const BLOCKLIST: Set<string> = new Set(
 export type SolSubmitInput = {
   wallet: string; agentId: string; mint: string; to: string; amount: string; nonce: string | number; deadline: string | number;
   signature: string; intent?: string | null;
+  /** optional: the person `to` belongs to, when `to` is their associated token account that may not exist yet */
+  toOwner?: string;
 };
 export type SolResult = {
   id: string; status: string; verdict: string; reasons: string[]; tx?: string; paused?: boolean; llm?: LlmReview | null; remaining?: Record<string, string>;
@@ -101,6 +103,13 @@ export async function submit(input: SolSubmitInput): Promise<SolResult> {
   if (!ed25519.verify(signature, msg, agent.sessionKey.toBytes())) throw new ClientError("bad signature: not this agent's key, or not this payment");
   if (nonce !== agent.nonce) throw new ClientError(`stale or reused request (nonce ${nonce}, expected ${agent.nonce})`);
 
+  // paying someone who has never held this token: their associated token account is created first (the relay pays)
+  if (input.toOwner && !(await sol.tokenAccountOwner(to))) {
+    const person = need(input.toOwner, "toOwner");
+    const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+    if (!getAssociatedTokenAddressSync(mint, person, true).equals(to)) throw new ClientError("to is not toOwner's token account for this mint");
+    await sol.ensureTokenAccount(mint, person);
+  }
   const recipientOwner = await sol.tokenAccountOwner(to);
   const id = randomUUID();
   const summary = `send ${sol.fmt(mint, amount)} to ${sol.short(recipientOwner ?? to)}`;
