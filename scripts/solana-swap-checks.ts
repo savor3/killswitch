@@ -117,6 +117,17 @@ try {
 console.log(`   ${err}`);
 record("No swap permission", /may not swap/.test(err), err);
 
+console.log("\n[6b] THE TRADING AGENT TRIES TO SEND A PAYMENT");
+err = "";
+let sent: any = null;
+try {
+  sent = await sdk(trader).transfer("USDC", owner.publicKey.toBase58(), "5", "pay a vendor");
+} catch (e: any) {
+  err = e.message;
+}
+console.log(`   ${err || JSON.stringify(sent)}`);
+record("Trading can't send", /may only swap/.test(err), err || `sent: ${sent?.status}`);
+
 console.log("\n[7] THROUGH THE MCP SERVER (wallet_swap), AS CLAUDE WOULD");
 const mcp = new Client({ name: "checks", version: "1" });
 await mcp.connect(new StdioClientTransport({
