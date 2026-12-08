@@ -8,6 +8,9 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import type { Address, Hex } from "viem";
 import { createKillswitchAgent } from "../sdk/index.js";
 import { registerWalletTools, SERVER_INFO } from "./tools.js";
+// static, not import(): a lazily loaded module makes the bundle (dist/mcp/server.mjs) start up in the wrong order
+import { createKillswitchSolanaAgent } from "../sdk/solana.js";
+import { registerSolanaWalletTools } from "./solana-tools.js";
 
 const env = (k: string) => {
   const v = process.env[k];
@@ -21,8 +24,6 @@ const env = (k: string) => {
 const server = new McpServer(SERVER_INFO);
 if ((process.env.KS_CHAIN ?? "").toLowerCase() === "solana") {
   // Solana: KS_RELAY, KS_SOL_WALLET, KS_SOL_AGENT_ID, KS_SOL_SESSION_KEY
-  const { createKillswitchSolanaAgent } = await import("../sdk/solana.js");
-  const { registerSolanaWalletTools } = await import("./solana-tools.js");
   const agent = createKillswitchSolanaAgent({
     relayUrl: process.env.KS_RELAY ?? "http://localhost:8787",
     wallet: env("KS_SOL_WALLET"),
