@@ -28,7 +28,7 @@ export type SolOp = {
 
 export type Page = "home" | "agents" | "activity" | "settings";
 export type Theme = "system" | "light" | "dark";
-export type Created = { label: string; agentId: string; key: string };
+export type Created = { label: string; agentId: string; key: string; kind?: AgentKind };
 export type AgentKind = "payments" | "trader" | "autobuy" | "api";
 export type GrantForm = { kind: AgentKind; label: string; cap: string; cosign: string; days: string; solCap: string };
 /** The kinds of agent, as on Base: what each may do. */

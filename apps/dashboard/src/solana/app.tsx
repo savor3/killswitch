@@ -304,7 +304,7 @@ export function SolanaApp() {
     const label = f.label.trim();
     const ok = await run(`Granting ${label}`, () => grantIxs(f, agentId, key.publicKey), grantDone(f), "Agent added");
     if (ok) {
-      const c: Created = { label, agentId: hex(agentId), key: bs58.encode(key.secretKey) };
+      const c: Created = { label, agentId: hex(agentId), key: bs58.encode(key.secretKey), kind: f.kind };
       setSheet({ k: "connect", c });
     }
   }

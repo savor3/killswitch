@@ -866,17 +866,18 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
   );
 }
 
-type Tab = "web" | "code" | "desktop" | "cursor" | "other" | "sdk";
+type Tab = "web" | "code" | "desktop" | "cursor" | "other" | "agentkit" | "sdk";
 const TABS: { id: Tab; label: string }[] = [
   { id: "web", label: "claude.ai or ChatGPT (link)" },
   { id: "code", label: "Claude Code" },
   { id: "desktop", label: "Claude Desktop" },
   { id: "cursor", label: "Cursor" },
   { id: "other", label: "Other MCP app" },
+  { id: "agentkit", label: "Coinbase AgentKit" },
   { id: "sdk", label: "Your own code" },
 ];
 
-function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; c: { label: string; agentId: string; key: string } | null; onClose: () => void }) {
+function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; c: { label: string; agentId: string; key: string; kind?: AgentKind } | null; onClose: () => void }) {
   const c = useLatest(cNow);
   const [tab, setTab] = useState<Tab>("code");
   const [reveal, setReveal] = useState(false);
@@ -904,6 +905,37 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
     desktop: (k) => JSON.stringify({ mcpServers: { [name]: { ...stdio, env: envObj(k) } } }, null, 2),
     cursor: (k) => JSON.stringify({ mcpServers: { [name]: { ...plain, env: envObj(k) } } }, null, 2),
     other: (k) => JSON.stringify({ mcpServers: { [name]: { ...plain, env: envObj(k) } } }, null, 2),
+    agentkit: (k) =>
+      [
+        "# 1. Install, in your project folder",
+        "#    new project, first:  npm init -y",
+        "#                         npm pkg set type=module",
+        "npm install killswitch-agentkit @coinbase/agentkit zod@3",
+        "",
+        "# 2. Save these 4 lines as .env",
+        ...env(k).slice(1).map(([n, v]) => `${n}=${v}`),
+        "",
+        "# 3. Save this as agent.mjs",
+        'import { AgentKit } from "@coinbase/agentkit";',
+        'import { killswitchSolanaActionProvider, killswitchSolanaConfigFromEnv, killswitchSolanaWalletProvider } from "killswitch-agentkit";',
+        "",
+        "const ks = killswitchSolanaConfigFromEnv();",
+        "const agentkit = await AgentKit.from({",
+        "  walletProvider: await killswitchSolanaWalletProvider(ks),",
+        "  actionProviders: [killswitchSolanaActionProvider(ks)],",
+        "});",
+        "const actions = agentkit.getActions(); // give these to your AI model as tools",
+        "",
+        "// try it: the wallet's status, then one action",
+        "const run = (name, args) => actions.find((a) => a.name.endsWith(name)).invoke(args);",
+        'console.log(await run("wallet_status", {}));',
+        c.kind === "trader" || c.kind === "autobuy"
+          ? 'console.log(await run("wallet_swap", { sell: "USDC", buy: "SOL", amount: "5", reason: "test swap" }));'
+          : `console.log(await run("wallet_send", { token: "USDC", to: "${app.owner.toBase58()}", amount: "1", reason: "test payment to the owner" }));`,
+        "",
+        "# 4. Run it",
+        "node --env-file=.env agent.mjs",
+      ].join(String.fromCharCode(10)),
     sdk: (k) =>
       [
         ...env(k).slice(1).map(([n, v]) => `${n}=${v}`),
@@ -922,6 +954,7 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
     desktop: "Paste into Claude Desktop → Settings → Developer → Edit config, save, then quit and reopen Claude. Ask: “check my wallet”.",
     cursor: "Paste the JSON into ~/.cursor/mcp.json, then ask: “check my wallet”.",
     other: "For any other app that supports MCP: add this server to its MCP settings.",
+    agentkit: "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status and tries one action. Already have an AgentKit agent? Add the .env lines, killswitchSolanaWalletProvider and killswitchSolanaActionProvider to it. Your agent gets wallet_status, wallet_send and wallet_swap, each inside this agent's limits.",
     sdk: "Put these in your agent's environment and pay with agent.transfer(). The agent never needs SOL: the relay pays the network fee.",
   };
   const masked = "•".repeat(20) + c.key.slice(-4);
@@ -948,7 +981,7 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
       </p>
       <div className="code">
         <div className="code-h">
-          <span className="lbl">{tab === "web" ? "Connector link" : tab === "code" ? "Terminal" : tab === "sdk" ? "Environment" : "MCP config"}</span>
+          <span className="lbl">{tab === "web" ? "Connector link" : tab === "code" ? "Terminal" : tab === "sdk" ? "Environment" : tab === "agentkit" ? "Environment + agent.mjs" : "MCP config"}</span>
           <span className="acts">
             {tab !== "web" && (
               <Btn kind="ghost" size="sm" onClick={() => setReveal(!reveal)}>

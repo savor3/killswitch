@@ -1,7 +1,7 @@
 {
   "name": "killswitch-agentkit",
-  "version": "0.1.1",
-  "description": "Killswitch for Coinbase AgentKit: give an AgentKit agent a wallet it can only spend inside the owner's on-chain limits.",
+  "version": "0.2.0",
+  "description": "Killswitch for Coinbase AgentKit: give an AgentKit agent a wallet (Base or Solana) it can only spend inside the owner's on-chain limits.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -23,7 +23,8 @@
     "zod": "^3.23.0"
   },
   "dependencies": {
-    "viem": "^2.38.0"
+    "viem": "^2.38.0",
+    "@solana/web3.js": "^1.98.0"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.12.0",
@@ -35,6 +36,7 @@
     "agentkit",
     "coinbase",
     "ai-agent",
+    "solana",
     "wallet",
     "spending-limits",
     "x402",
