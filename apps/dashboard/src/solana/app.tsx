@@ -285,6 +285,9 @@ export function SolanaApp() {
       const c = new BN(toRaw(f.solCap || "0", solTok.decimals).toString());
       limits.push({ mint: new PublicKey(solTok.mint), maxPerPeriod: c, cosignAbove: c, period: day });
     }
+    // pay-per-use pays x402 APIs, which ask for Circle's USDC: the same cap for it, where the network has it (as on Base)
+    const cusdc = cfg!.tokens.CUSDC;
+    if (f.kind === "api" && cusdc) limits.push({ ...limits[0], mint: new PublicKey(cusdc.mint) });
     const ixs = [
       await program!.methods.grant([...agentId], f.label.trim(), sessionKey, new BN(Math.floor(Date.now() / 1000) + Number(f.days) * 86400), limits).accounts({ owner: owner!, wallet: w } as any).instruction(),
     ];

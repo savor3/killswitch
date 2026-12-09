@@ -1181,8 +1181,15 @@ function Deposit({ app, open, onClose }: { app: SolApp; open: boolean; onClose: 
   return (
     <Dialog open={open} onClose={onClose} label="Deposit">
       <Head s="ok" label="Deposit" title="Add funds to your protected wallet">
-        <p>Send {Object.keys(app.cfg.tokens).join(" or ")} on Solana Devnet to this address. Move in only what your agents should be able to use.</p>
+        <p>Send {Object.values(app.cfg.tokens).map((t) => t.symbol).join(" or ")} on Solana Devnet to this address. Move in only what your agents should be able to use.</p>
       </Head>
+      {app.cfg.tokens.CUSDC && (
+        <p className="fine">
+          x402 paid sites charge cUSDC (Circle's test USDC): get it free at{" "}
+          <a href="https://faucet.circle.com" target="_blank" rel="noopener">faucet.circle.com</a> (USDC, Solana Devnet) and send it here.
+          Pay-per-use agents can spend it, up to their daily cap.
+        </p>
+      )}
       <div className="code">
         <div className="code-h">
           <span className="lbl">Protected wallet address</span>
