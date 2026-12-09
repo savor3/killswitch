@@ -1,0 +1,2071 @@
+{
+  "address": "AQjLKvKovC2yS2TB8JkR15BmhWTcvWBuxfrut1mNZW4r",
+  "metadata": {
+    "name": "ks_kill",
+    "version": "0.1.0",
+    "spec": "0.1.0",
+    "description": "$KILL on Solana: staking (rewards from an admin-funded pool) and guardian bonds with slashing, as on Base (token/src)"
+  },
+  "instructions": [
+    {
+      "name": "add_rewards",
+      "docs": [
+        "Add `amount` of reward to be paid out over `duration` seconds (any unpaid remainder is rolled in). Never",
+        "promises more than the pool holds for rewards: not holders' own tokens, and not rewards earned and unclaimed."
+      ],
+      "discriminator": [
+        88,
+        186,
+        25,
+        227,
+        38,
+        137,
+        81,
+        23
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "from",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "duration",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "answer",
+      "docs": [
+        "The guardian's public answer (a link to its side of the story)."
+      ],
+      "discriminator": [
+        72,
+        214,
+        44,
+        32,
+        53,
+        222,
+        9,
+        244
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "case"
+        }
+      ],
+      "args": [
+        {
+          "name": "text",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "bond",
+      "docs": [
+        "Lock (more) bond for a guardian. Anyone may top it up; the guardian alone can take it out."
+      ],
+      "discriminator": [
+        18,
+        108,
+        96,
+        244,
+        162,
+        35,
+        142,
+        202
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "registry"
+        },
+        {
+          "name": "guardian_key"
+        },
+        {
+          "name": "guardian",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  117,
+                  97,
+                  114,
+                  100,
+                  105,
+                  97,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "registry"
+              },
+              {
+                "kind": "account",
+                "path": "guardian_key"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "from",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "claim",
+      "discriminator": [
+        62,
+        198,
+        214,
+        193,
+        213,
+        159,
+        108,
+        210
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "to",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "drop_case",
+      "discriminator": [
+        212,
+        180,
+        143,
+        106,
+        22,
+        201,
+        114,
+        98
+      ],
+      "accounts": [
+        {
+          "name": "slasher",
+          "signer": true
+        },
+        {
+          "name": "registry",
+          "relations": [
+            "case",
+            "guardian"
+          ]
+        },
+        {
+          "name": "case",
+          "writable": true
+        },
+        {
+          "name": "guardian",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "why",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "execute",
+      "docs": [
+        "After the challenge window, anyone carries out an open case."
+      ],
+      "discriminator": [
+        130,
+        221,
+        242,
+        154,
+        13,
+        193,
+        189,
+        29
+      ],
+      "accounts": [
+        {
+          "name": "registry",
+          "relations": [
+            "case",
+            "guardian"
+          ]
+        },
+        {
+          "name": "case",
+          "writable": true
+        },
+        {
+          "name": "guardian",
+          "writable": true
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "victim_account",
+          "writable": true
+        },
+        {
+          "name": "treasury_account",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "init_pool",
+      "docs": [
+        "A staking pool for `mint` (staked and rewards paid in the same token, $KILL)."
+      ],
+      "discriminator": [
+        116,
+        233,
+        199,
+        204,
+        115,
+        159,
+        171,
+        36
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  112,
+                  111,
+                  111,
+                  108,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pool"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "unstake_delay",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "init_registry",
+      "docs": [
+        "A guardian registry for bonds in `mint`. The slasher (who opens and drops cases) starts as the admin."
+      ],
+      "discriminator": [
+        131,
+        22,
+        4,
+        103,
+        24,
+        94,
+        163,
+        239
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  114,
+                  101,
+                  103,
+                  105,
+                  115,
+                  116,
+                  114,
+                  121
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  98,
+                  111,
+                  110,
+                  100,
+                  95,
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "registry"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "bond_amount",
+          "type": "u64"
+        },
+        {
+          "name": "withdraw_delay",
+          "type": "i64"
+        },
+        {
+          "name": "challenge_window",
+          "type": "i64"
+        },
+        {
+          "name": "max_bps",
+          "type": "u16"
+        },
+        {
+          "name": "treasury",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "propose",
+      "docs": [
+        "The slasher opens a case: the guardian can't leave with its bond while it is open."
+      ],
+      "discriminator": [
+        93,
+        253,
+        82,
+        168,
+        118,
+        33,
+        102,
+        90
+      ],
+      "accounts": [
+        {
+          "name": "slasher",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "registry",
+          "writable": true,
+          "relations": [
+            "guardian"
+          ]
+        },
+        {
+          "name": "guardian",
+          "writable": true
+        },
+        {
+          "name": "case",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  99,
+                  97,
+                  115,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "registry"
+              },
+              {
+                "kind": "account",
+                "path": "registry.case_count",
+                "account": "Registry"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "bps",
+          "type": "u16"
+        },
+        {
+          "name": "victim",
+          "type": "pubkey"
+        },
+        {
+          "name": "loss",
+          "type": "u64"
+        },
+        {
+          "name": "evidence",
+          "type": "string"
+        }
+      ]
+    },
+    {
+      "name": "request_exit",
+      "discriminator": [
+        121,
+        186,
+        203,
+        74,
+        138,
+        218,
+        135,
+        151
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "registry",
+          "relations": [
+            "guardian"
+          ]
+        },
+        {
+          "name": "guardian",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  117,
+                  97,
+                  114,
+                  100,
+                  105,
+                  97,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "registry"
+              },
+              {
+                "kind": "account",
+                "path": "signer"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "request_unstake",
+      "docs": [
+        "Start leaving with `amount`: it stops earning now and can be withdrawn after the unstake delay. A new request",
+        "adds to what is already pending and restarts the delay."
+      ],
+      "discriminator": [
+        44,
+        154,
+        110,
+        253,
+        160,
+        202,
+        54,
+        34
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "set_approved",
+      "docs": [
+        "Approve (or remove) a guardian: while the registry isn't open to all, only approved guardians can bond."
+      ],
+      "discriminator": [
+        230,
+        214,
+        166,
+        156,
+        205,
+        38,
+        182,
+        106
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "registry"
+        },
+        {
+          "name": "guardian_key"
+        },
+        {
+          "name": "guardian",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  117,
+                  97,
+                  114,
+                  100,
+                  105,
+                  97,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "registry"
+              },
+              {
+                "kind": "account",
+                "path": "guardian_key"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "ok",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "name": "set_settings",
+      "discriminator": [
+        123,
+        181,
+        85,
+        122,
+        226,
+        162,
+        130,
+        249
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "registry",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "bond_amount",
+          "type": "u64"
+        },
+        {
+          "name": "open_to_all",
+          "type": "bool"
+        },
+        {
+          "name": "withdraw_delay",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "set_slash_settings",
+      "discriminator": [
+        126,
+        149,
+        245,
+        71,
+        96,
+        217,
+        24,
+        88
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "registry",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "challenge_window",
+          "type": "i64"
+        },
+        {
+          "name": "max_bps",
+          "type": "u16"
+        },
+        {
+          "name": "treasury",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_slasher",
+      "docs": [
+        "Who decides slashing: another key or program (a vote, an arbiter) without touching bonds."
+      ],
+      "discriminator": [
+        174,
+        15,
+        132,
+        192,
+        140,
+        57,
+        95,
+        252
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "registry",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "slasher",
+          "type": "pubkey"
+        }
+      ]
+    },
+    {
+      "name": "set_unstake_delay",
+      "discriminator": [
+        245,
+        133,
+        88,
+        238,
+        102,
+        111,
+        75,
+        93
+      ],
+      "accounts": [
+        {
+          "name": "admin",
+          "signer": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "pool",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "delay",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "stake",
+      "discriminator": [
+        206,
+        176,
+        202,
+        18,
+        200,
+        209,
+        179,
+        108
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "pool",
+          "writable": true
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "from",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
+      "name": "withdraw",
+      "discriminator": [
+        183,
+        18,
+        70,
+        156,
+        148,
+        109,
+        161,
+        34
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "pool",
+          "writable": true,
+          "relations": [
+            "stake"
+          ]
+        },
+        {
+          "name": "stake",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  115,
+                  116,
+                  97,
+                  107,
+                  101
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "pool"
+              },
+              {
+                "kind": "account",
+                "path": "owner"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "pool"
+          ]
+        },
+        {
+          "name": "to",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "withdraw_bond",
+      "discriminator": [
+        222,
+        199,
+        141,
+        31,
+        188,
+        93,
+        155,
+        40
+      ],
+      "accounts": [
+        {
+          "name": "signer",
+          "signer": true
+        },
+        {
+          "name": "registry",
+          "relations": [
+            "guardian"
+          ]
+        },
+        {
+          "name": "guardian",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  103,
+                  117,
+                  97,
+                  114,
+                  100,
+                  105,
+                  97,
+                  110
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "registry"
+              },
+              {
+                "kind": "account",
+                "path": "signer"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "vault",
+          "writable": true,
+          "relations": [
+            "registry"
+          ]
+        },
+        {
+          "name": "to",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "Case",
+      "discriminator": [
+        24,
+        222,
+        147,
+        26,
+        60,
+        162,
+        154,
+        176
+      ]
+    },
+    {
+      "name": "GuardianAccount",
+      "discriminator": [
+        161,
+        115,
+        219,
+        82,
+        127,
+        201,
+        28,
+        142
+      ]
+    },
+    {
+      "name": "Registry",
+      "discriminator": [
+        47,
+        174,
+        110,
+        246,
+        184,
+        182,
+        252,
+        218
+      ]
+    },
+    {
+      "name": "StakeAccount",
+      "discriminator": [
+        80,
+        158,
+        67,
+        124,
+        50,
+        189,
+        192,
+        255
+      ]
+    },
+    {
+      "name": "StakePool",
+      "discriminator": [
+        121,
+        34,
+        206,
+        21,
+        79,
+        127,
+        255,
+        28
+      ]
+    }
+  ],
+  "events": [
+    {
+      "name": "Approved",
+      "discriminator": [
+        17,
+        224,
+        150,
+        137,
+        174,
+        104,
+        7,
+        91
+      ]
+    },
+    {
+      "name": "BondWithdrawn",
+      "discriminator": [
+        111,
+        192,
+        154,
+        231,
+        58,
+        115,
+        130,
+        103
+      ]
+    },
+    {
+      "name": "Bonded",
+      "discriminator": [
+        72,
+        106,
+        31,
+        121,
+        93,
+        125,
+        84,
+        0
+      ]
+    },
+    {
+      "name": "CaseDropped",
+      "discriminator": [
+        207,
+        244,
+        232,
+        74,
+        95,
+        119,
+        169,
+        105
+      ]
+    },
+    {
+      "name": "CaseExecuted",
+      "discriminator": [
+        237,
+        145,
+        66,
+        101,
+        205,
+        110,
+        22,
+        194
+      ]
+    },
+    {
+      "name": "CaseProposed",
+      "discriminator": [
+        173,
+        110,
+        173,
+        222,
+        22,
+        96,
+        50,
+        195
+      ]
+    },
+    {
+      "name": "ExitRequested",
+      "discriminator": [
+        92,
+        125,
+        6,
+        23,
+        233,
+        196,
+        149,
+        70
+      ]
+    },
+    {
+      "name": "GuardianAnswered",
+      "discriminator": [
+        24,
+        212,
+        16,
+        207,
+        30,
+        100,
+        197,
+        225
+      ]
+    },
+    {
+      "name": "RewardPaid",
+      "discriminator": [
+        132,
+        160,
+        190,
+        117,
+        215,
+        177,
+        19,
+        95
+      ]
+    },
+    {
+      "name": "RewardsAdded",
+      "discriminator": [
+        7,
+        18,
+        157,
+        69,
+        121,
+        115,
+        150,
+        66
+      ]
+    },
+    {
+      "name": "Staked",
+      "discriminator": [
+        11,
+        146,
+        45,
+        205,
+        230,
+        58,
+        213,
+        240
+      ]
+    },
+    {
+      "name": "UnstakeRequested",
+      "discriminator": [
+        21,
+        253,
+        177,
+        85,
+        129,
+        206,
+        42,
+        152
+      ]
+    },
+    {
+      "name": "Withdrawn",
+      "discriminator": [
+        20,
+        89,
+        223,
+        198,
+        194,
+        124,
+        219,
+        13
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "ZeroAmount",
+      "msg": "amount must be more than zero"
+    },
+    {
+      "code": 6001,
+      "name": "NotEnoughStaked",
+      "msg": "not that much staked"
+    },
+    {
+      "code": 6002,
+      "name": "NotReady",
+      "msg": "not ready yet: the waiting period hasn't passed"
+    },
+    {
+      "code": 6003,
+      "name": "NothingPending",
+      "msg": "nothing waiting to be withdrawn"
+    },
+    {
+      "code": 6004,
+      "name": "BadDuration",
+      "msg": "duration must be more than zero"
+    },
+    {
+      "code": 6005,
+      "name": "RewardTooHigh",
+      "msg": "the pool doesn't hold enough to pay that reward"
+    },
+    {
+      "code": 6006,
+      "name": "DelayTooLong",
+      "msg": "delay too long"
+    },
+    {
+      "code": 6007,
+      "name": "NotAdmin",
+      "msg": "only the admin can do this"
+    },
+    {
+      "code": 6008,
+      "name": "NotApproved",
+      "msg": "only approved guardians can bond"
+    },
+    {
+      "code": 6009,
+      "name": "Leaving",
+      "msg": "this guardian is leaving"
+    },
+    {
+      "code": 6010,
+      "name": "NotLeaving",
+      "msg": "this guardian hasn't asked to leave"
+    },
+    {
+      "code": 6011,
+      "name": "UnderCase",
+      "msg": "a slashing case is open against this guardian"
+    },
+    {
+      "code": 6012,
+      "name": "NotSlasher",
+      "msg": "only the slasher can do this"
+    },
+    {
+      "code": 6013,
+      "name": "NotTheGuardian",
+      "msg": "only the guardian can do this"
+    },
+    {
+      "code": 6014,
+      "name": "TooMuch",
+      "msg": "too large a share"
+    },
+    {
+      "code": 6015,
+      "name": "NotOpen",
+      "msg": "the case isn't open"
+    },
+    {
+      "code": 6016,
+      "name": "TooEarly",
+      "msg": "the challenge window hasn't passed"
+    },
+    {
+      "code": 6017,
+      "name": "WindowTooShort",
+      "msg": "the challenge window is too short"
+    },
+    {
+      "code": 6018,
+      "name": "EvidenceTooLong",
+      "msg": "text too long"
+    },
+    {
+      "code": 6019,
+      "name": "WrongGuardian",
+      "msg": "the guardian account doesn't match the case"
+    },
+    {
+      "code": 6020,
+      "name": "WrongRecipient",
+      "msg": "not the case's victim or the treasury"
+    },
+    {
+      "code": 6021,
+      "name": "Overflow",
+      "msg": "number too large"
+    }
+  ],
+  "types": [
+    {
+      "name": "Approved",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "approved",
+            "type": "bool"
+          }
+        ]
+      }
+    },
+    {
+      "name": "BondWithdrawn",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Bonded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "total",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Case",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "registry",
+            "type": "pubkey"
+          },
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "bps",
+            "type": "u16"
+          },
+          {
+            "name": "executable_at",
+            "type": "i64"
+          },
+          {
+            "name": "status",
+            "type": "u8"
+          },
+          {
+            "name": "victim",
+            "docs": [
+              "repaid first, up to `loss`"
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "loss",
+            "type": "u64"
+          },
+          {
+            "name": "evidence",
+            "type": "string"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CaseDropped",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "why",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CaseExecuted",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "taken",
+            "type": "u64"
+          },
+          {
+            "name": "to_victim",
+            "type": "u64"
+          },
+          {
+            "name": "to_treasury",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "CaseProposed",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "bps",
+            "type": "u16"
+          },
+          {
+            "name": "victim",
+            "type": "pubkey"
+          },
+          {
+            "name": "loss",
+            "type": "u64"
+          },
+          {
+            "name": "evidence",
+            "type": "string"
+          },
+          {
+            "name": "executable_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "ExitRequested",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "ready_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GuardianAccount",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "registry",
+            "type": "pubkey"
+          },
+          {
+            "name": "guardian",
+            "type": "pubkey"
+          },
+          {
+            "name": "bond",
+            "type": "u64"
+          },
+          {
+            "name": "exit_ready_at",
+            "docs": [
+              "0: not leaving"
+            ],
+            "type": "i64"
+          },
+          {
+            "name": "approved",
+            "type": "bool"
+          },
+          {
+            "name": "open_cases",
+            "type": "u32"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "GuardianAnswered",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "id",
+            "type": "u64"
+          },
+          {
+            "name": "answer",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Registry",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "slasher",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "bond_amount",
+            "type": "u64"
+          },
+          {
+            "name": "open_to_all",
+            "docs": [
+              "false: only approved guardians may bond"
+            ],
+            "type": "bool"
+          },
+          {
+            "name": "withdraw_delay",
+            "type": "i64"
+          },
+          {
+            "name": "challenge_window",
+            "type": "i64"
+          },
+          {
+            "name": "max_bps",
+            "type": "u16"
+          },
+          {
+            "name": "treasury",
+            "docs": [
+              "who receives the slashed part beyond the victim's loss (its token account for the mint)"
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "case_count",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RewardPaid",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "RewardsAdded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "duration",
+            "type": "i64"
+          },
+          {
+            "name": "rate",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "StakeAccount",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "pool",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "staked",
+            "type": "u64"
+          },
+          {
+            "name": "paid_per_token",
+            "type": "u128"
+          },
+          {
+            "name": "earned",
+            "type": "u64"
+          },
+          {
+            "name": "pending",
+            "type": "u64"
+          },
+          {
+            "name": "ready_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "StakePool",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "admin",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "vault",
+            "type": "pubkey"
+          },
+          {
+            "name": "total_staked",
+            "type": "u64"
+          },
+          {
+            "name": "pending_total",
+            "docs": [
+              "Tokens waiting out the unstake delay: holders' money, never counted as reward."
+            ],
+            "type": "u64"
+          },
+          {
+            "name": "reward_rate",
+            "type": "u64"
+          },
+          {
+            "name": "period_finish",
+            "type": "i64"
+          },
+          {
+            "name": "last_update",
+            "type": "i64"
+          },
+          {
+            "name": "reward_per_token",
+            "type": "u128"
+          },
+          {
+            "name": "accrued",
+            "docs": [
+              "Rewards handed out to stakers so far, and paid to them: the difference is owed, and never re-promised."
+            ],
+            "type": "u128"
+          },
+          {
+            "name": "paid",
+            "type": "u128"
+          },
+          {
+            "name": "unstake_delay",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Staked",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "UnstakeRequested",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "ready_at",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "Withdrawn",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ]
+      }
+    }
+  ]
+}
