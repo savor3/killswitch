@@ -1,0 +1,18 @@
+{
+  "_note": "$KILL on Solana devnet: LayerZero's Solana OFT (devtools examples/oft-solana, Anchor 0.31.1, built as SBPF v3), wired to the Base Sepolia KillToken (kill-testnet.json home). Mint authority = the OFT store (only the bridge mints); freeze authority renounced. Program upgrade authority = the Killswitch devnet deployer.",
+  "eid": 40168,
+  "programId": "95mConNAXZYNwpcEt6EbMzqcVAcn2P1nh3Tn2bD4t49W",
+  "mint": "2WXiwZBBNS3oJHnP9U6LRoCjDf1QzJdVxYgeVZs5L92i",
+  "oftStore": "5Qgnj2Va3cNoAcngnZWLYJZd83NbhDup3Sm1pz2Vtxth",
+  "escrow": "2M54mHD5iS9tXHis7iAKwa2hQgGU2Scxrohzp878X4ed",
+  "upgradeAuthority": "nirwzty7K3d8mybdWanuhfPQoRov9w3F1r8MS2VGkPe",
+  "name": "Killswitch",
+  "symbol": "KILL",
+  "localDecimals": 9,
+  "sharedDecimals": 6,
+  "peer": { "chain": "base-sepolia", "eid": 40245, "address": "0xd0a522b7b556c7a47dbec2487abbfc6571db6475" },
+  "enforcedOptions": { "toSolana": { "lzReceiveCu": 200000, "lamports": 2039280 }, "toBase": { "lzReceiveGas": 200000 } },
+  "confirmations": { "baseToSolana": 5, "solanaToBase": 32 },
+  "dvn": "LayerZero Labs",
+  "createdAt": "2026-12-09"
+}
