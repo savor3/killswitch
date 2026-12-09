@@ -218,77 +218,23 @@ export function decodeAuthorizeTransfer(account: Address, c: Call) {
 //       ("accepted") and the resource; the seller with PAYMENT-RESPONSE.
 // (As the reference implementation, @x402/core 2.x, does.)
 
-/** base64 of UTF-8 text (resource descriptions may hold any character; btoa takes Latin-1 only). */
-export const b64encode = (s: string) => btoa(Array.from(new TextEncoder().encode(s), (b) => String.fromCharCode(b)).join(""));
-export const b64decode = (s: string) => new TextDecoder().decode(Uint8Array.from(atob(s), (c) => c.charCodeAt(0)));
+// (the wire reading is chain-neutral and lives in x402.ts; Base's types name addresses as 0x…)
+export { b64encode, b64decode, readX402Receipt } from "./x402.js";
+import { b64decode, b64encode, readX402Ask as readAsk, x402Headers, type X402AskOf, type X402OfferOf } from "./x402.js";
 
 /** One way a site will take payment, in either version's terms. */
-export type X402Offer = {
-  version: 1 | 2;
-  scheme: string;
-  network: string;
-  asset: Address;
-  amount: string;
-  payTo: Address;
-  maxTimeoutSeconds?: number;
-  /** the paid URL, as the site names it */
-  resource: string;
-  description?: string;
-  extra?: Record<string, unknown>;
-  /** the offer exactly as the site sent it (v2 sends it back as "accepted") */
-  raw: Record<string, unknown>;
-};
-export type X402Ask = { version: 1 | 2; offers: X402Offer[]; resource?: Record<string, unknown>; extensions?: Record<string, unknown>; error?: string };
+export type X402Offer = X402OfferOf<Address>;
+export type X402Ask = X402AskOf<Address>;
 
 /** The network names a chain goes by in x402: v1's ("base-sepolia") and v2's CAIP-2 id ("eip155:84532"). */
 export const x402NetworkIds = (chainId: number) => [X402_NETWORKS[chainId], `eip155:${chainId}`].filter(Boolean) as string[];
 
 /** What a 402 response asks for, whichever version the site speaks; null if it isn't an x402 answer. */
-export async function readX402Ask(res: Response): Promise<X402Ask | null> {
-  const header = res.headers.get("payment-required");
-  if (header) {
-    const pr = JSON.parse(b64decode(header)) as { x402Version?: number; error?: string; resource?: { url?: string; description?: string }; accepts?: any[]; extensions?: Record<string, unknown> };
-    return {
-      version: 2,
-      resource: pr.resource as Record<string, unknown> | undefined,
-      extensions: pr.extensions,
-      error: pr.error,
-      offers: (pr.accepts ?? []).map((r) => ({
-        version: 2 as const, scheme: r.scheme, network: r.network, asset: r.asset, amount: String(r.amount), payTo: r.payTo,
-        maxTimeoutSeconds: r.maxTimeoutSeconds, resource: pr.resource?.url ?? "", description: pr.resource?.description, extra: r.extra, raw: r,
-      })),
-    };
-  }
-  const body = (await res.json().catch(() => null)) as { x402Version?: number; error?: string; accepts?: any[] } | null;
-  if (!body || !Array.isArray(body.accepts)) return null;
-  return {
-    version: 1,
-    error: body.error,
-    offers: body.accepts.map((r) => ({
-      version: 1 as const, scheme: r.scheme, network: r.network, asset: r.asset, amount: String(r.maxAmountRequired), payTo: r.payTo,
-      maxTimeoutSeconds: r.maxTimeoutSeconds, resource: r.resource ?? "", description: r.description, extra: r.extra, raw: r,
-    })),
-  };
-}
+export const readX402Ask = (res: Response): Promise<X402Ask | null> => readAsk<Address>(res);
 
 /** The header that pays for an offer, in the version the site asked in. */
 export function x402PaymentHeaders(ask: X402Ask, offer: X402Offer, payload: { authorization: X402Authorization; signature: Hex }): Record<string, string> {
-  if (offer.version === 2) {
-    const body = { x402Version: 2, payload, extensions: ask.extensions, resource: ask.resource, accepted: offer.raw };
-    return { "PAYMENT-SIGNATURE": b64encode(JSON.stringify(body)) };
-  }
-  return { "X-PAYMENT": b64encode(JSON.stringify({ x402Version: 1, scheme: offer.scheme, network: offer.network, payload })) };
-}
-
-/** The seller's settlement receipt, from either version's header. */
-export function readX402Receipt(res: Response): { success: boolean; transaction?: string; network?: string; payer?: string } | undefined {
-  const h = res.headers.get("payment-response") ?? res.headers.get("x-payment-response");
-  if (!h) return undefined;
-  try {
-    return JSON.parse(b64decode(h));
-  } catch {
-    return undefined;
-  }
+  return x402Headers(ask, offer, payload);
 }
 
 /** The v1 X-PAYMENT header (the test seller's own reading of it is parseX402Header). */

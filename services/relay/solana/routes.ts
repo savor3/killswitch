@@ -81,6 +81,25 @@ export function mountSolana(app: Hono) {
     return send(c, await guard.submit(body));
   });
 
+  // x402: an agent's own account for a token (where an x402 payment is funded to), and what it holds
+  app.get("/v1/sol/x402/account", async (c) => {
+    const w = key(c.req.query("wallet") ?? "", "wallet");
+    const id = c.req.query("agentId") ?? "";
+    const mint = key(c.req.query("mint") ?? "", "mint");
+    if (!/^[0-9a-fA-F]{64}$/.test(id)) throw new ClientError("agentId must be 32 bytes in hex");
+    const a = await sol.readAgent(w, Uint8Array.from(Buffer.from(id, "hex")));
+    if (!a?.exists) throw new ClientError("unknown agent");
+    const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+    const account = getAssociatedTokenAddressSync(mint, a.sessionKey, true);
+    return send(c, { account: account.toBase58(), balance: ((await sol.tokenAccountOwner(account)) ? await sol.tokenBalance(account) : 0n).toString() });
+  });
+  // x402: what's left in an agent's x402 account goes back to the vault (the agent signs, the relay pays the fee)
+  app.post("/v1/sol/x402/sweep", async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (!body) throw new ClientError("expected JSON");
+    return send(c, await guard.sweepX402(body));
+  });
+
   // swaps: what a swap would give now, and an agent's signed swap through the guardian
   app.get("/v1/sol/quote", async (c) => send(c, await guard.quoteSwap(c.req.query("sell") ?? "", c.req.query("buy") ?? "", c.req.query("amountIn") ?? "")));
   app.post("/v1/sol/swaps", async (c) => {

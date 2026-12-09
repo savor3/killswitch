@@ -1,9 +1,34 @@
 // What an AI agent uses to act on a Killswitch wallet on Solana. The agent holds only its session key; it signs each
 // payment request, the relay checks it (guardian rules, AI review, owner approval) and submits it paying the fee, and
 // the program enforces the owner's caps whatever happens. The agent needs no SOL.
-import { Keypair, PublicKey } from "@solana/web3.js";
-import { getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { opMessage, signOp, swapMessage } from "../../shared/solana.js";
+import { ComputeBudgetProgram, Keypair, PublicKey, Transaction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { createTransferCheckedInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { opMessage, signOp, swapMessage, vaultPda } from "../../shared/solana.js";
+import { readX402Ask, readX402Receipt, x402Headers } from "../../shared/x402.js";
+
+/** x402's names for the Solana clusters: v1's and v2's (CAIP-2, the genesis hash). */
+const X402_SOLANA: Record<string, string[]> = {
+  devnet: ["solana-devnet", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],
+  "mainnet-beta": ["solana", "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"],
+};
+
+export type SolanaX402Options = {
+  method?: string; headers?: Record<string, string>; body?: string;
+  /** the most this one request may cost, in whole tokens (e.g. "0.10"): a higher price is refused before paying */
+  maxAmount?: string;
+  /** why the agent buys this, for the guardian and the activity list */
+  reason?: string;
+  /** how long a held payment waits for the owner's decision (default: don't wait) */
+  waitForApprovalMs?: number;
+  /** how the site is fetched (a hosted server passes one that refuses internal addresses) */
+  fetch?: typeof fetch;
+};
+export type SolanaX402Result = {
+  paid: boolean; status: number; body: string; price?: string; payTo?: string; op?: SolanaOpResult;
+  settlement?: { success: boolean; transaction?: string; network?: string; payer?: string }; note?: string;
+  /** an uncollected payment returned to the wallet */
+  refunded?: string;
+};
 
 export type SolanaAgentOptions = {
   relayUrl: string;
@@ -58,7 +83,7 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
   const key = Keypair.fromSecretKey(secret);
   const wallet = new PublicKey(opts.wallet);
   const agentId = Uint8Array.from(Buffer.from(opts.agentId.replace(/^0x/, ""), "hex"));
-  type Cfg = { tokens: Record<string, { symbol: string; mint: string; decimals: number }>; dex: { program: string } | null };
+  type Cfg = { cluster: string; relayer: string; tokens: Record<string, { symbol: string; mint: string; decimals: number }>; dex: { program: string } | null };
   let cfg: Cfg | null = null;
 
   async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -85,14 +110,16 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
 
   /** Pay `amount` (whole tokens, e.g. "12.5") of `symbol` to a person's Solana address. `intent` is the real reason. */
   async function transfer(symbol: string, to: string, amount: string, intent: string): Promise<SolanaOpResult> {
-    const c = await config();
-    const t = tokenOf(c, symbol);
+    const t = tokenOf(await config(), symbol);
+    return pay(t.mint, new PublicKey(to), toRaw(amount, t.decimals), intent);
+  }
+
+  /** One signed payment out of the vault to `person`'s token account (x402: to the agent's own, naming the seller). */
+  async function pay(mintStr: string, person: PublicKey, raw: bigint, intent: string, x402?: { url: string; payTo: string }): Promise<SolanaOpResult> {
     const st = await status();
     if (!st.exists) throw new Error("Killswitch: this agent has no permission on the wallet");
-    const mint = new PublicKey(t.mint);
-    const person = new PublicKey(to);
+    const mint = new PublicKey(mintStr);
     const ata = getAssociatedTokenAddressSync(mint, person, true);
-    const raw = toRaw(amount, t.decimals);
     const nonce = BigInt(st.nonce);
     const deadline = BigInt(Math.floor(Date.now() / 1000) + 1800);
     const msg = opMessage({ wallet, agentId, mint, to: ata, amount: raw, nonce, deadline });
@@ -100,10 +127,108 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
     return api<SolanaOpResult>("/v1/sol/ops", {
       method: "POST",
       body: JSON.stringify({
-        wallet: wallet.toBase58(), agentId: Buffer.from(agentId).toString("hex"), mint: t.mint, to: ata.toBase58(), toOwner: person.toBase58(),
-        amount: raw.toString(), nonce: nonce.toString(), deadline: deadline.toString(), signature, intent,
+        wallet: wallet.toBase58(), agentId: Buffer.from(agentId).toString("hex"), mint: mintStr, to: ata.toBase58(), toOwner: person.toBase58(),
+        amount: raw.toString(), nonce: nonce.toString(), deadline: deadline.toString(), signature, intent, x402,
       }),
     });
+  }
+
+  /** What is in this agent's own account for a token (an x402 payment waiting to be collected, normally nothing). */
+  const x402Account = (mint: string) =>
+    api<{ account: string; balance: string }>(`/v1/sol/x402/account?wallet=${wallet.toBase58()}&agentId=${Buffer.from(agentId).toString("hex")}&mint=${mint}`);
+
+  /** Return an uncollected x402 payment to the wallet's vault (the agent signs; the relay pays the fee). */
+  async function sweepX402(mintStr: string): Promise<string | null> {
+    const c = await config();
+    const { balance } = await x402Account(mintStr);
+    if (BigInt(balance) === 0n) return null;
+    const t = Object.values(c.tokens).find((x) => x.mint === mintStr)!;
+    const mint = new PublicKey(mintStr);
+    const vault = vaultPda(wallet);
+    const { blockhash } = await api<{ blockhash: string }>("/v1/sol/blockhash");
+    const tx = new Transaction({ feePayer: new PublicKey(c.relayer), recentBlockhash: blockhash }).add(
+      createTransferCheckedInstruction(getAssociatedTokenAddressSync(mint, key.publicKey, true), mint, getAssociatedTokenAddressSync(mint, vault, true), key.publicKey, BigInt(balance), t.decimals),
+    );
+    tx.partialSign(key);
+    await api("/v1/sol/x402/sweep", {
+      method: "POST",
+      body: JSON.stringify({ wallet: wallet.toBase58(), agentId: Buffer.from(agentId).toString("hex"), tx: tx.serialize({ requireAllSignatures: false }).toString("base64") }),
+    });
+    return `${Number(balance) / 10 ** t.decimals} ${t.symbol}`;
+  }
+
+  /**
+   * Fetch a URL that may cost money (x402). If the site answers 402, the price it asks is paid through Killswitch like
+   * any payment (caps, guardian, owner approval when held): exactly that amount moves from the vault to the agent's own
+   * account, the agent signs the x402 transfer from there, and the request is sent again with it. The site, not the
+   * agent, says where the money goes; Killswitch decides whether it may. A payment the site doesn't collect goes back.
+   */
+  async function payX402(url: string, o: SolanaX402Options = {}): Promise<SolanaX402Result> {
+    const c = await config();
+    const init: RequestInit = { method: o.method ?? "GET", headers: o.headers, body: o.body };
+    const get = o.fetch ?? fetch;
+    const first = await get(url, init);
+    if (first.status !== 402) {
+      const note = first.ok ? "no payment was asked" : `the site answered HTTP ${first.status} without asking for payment; nothing was paid`;
+      return { paid: false, status: first.status, body: await first.text(), note };
+    }
+    const ask = await readX402Ask(first);
+    const networks = X402_SOLANA[c.cluster] ?? [];
+    const tokens = Object.values(c.tokens);
+    // the "exact" scheme, on this cluster, in a token the wallet holds, with a fee payer named by the site's facilitator
+    const req = (ask?.offers ?? []).find((r) => r.scheme === "exact" && networks.includes(r.network) && tokens.some((t) => t.mint === r.asset) && typeof r.extra?.feePayer === "string");
+    if (!ask || !req) {
+      const offered = (ask?.offers ?? []).map((r) => `${r.scheme} on ${r.network}`).join(", ") || "nothing readable";
+      return { paid: false, status: 402, body: "", note: `this site asks for a payment this wallet can't make (it offers: ${offered}; this wallet pays on ${networks.join(" / ") || c.cluster})` };
+    }
+    const t = tokens.find((x) => x.mint === req.asset)!;
+    const value = BigInt(req.amount);
+    const price = `${Number(value) / 10 ** t.decimals} ${t.symbol}`;
+    if (o.maxAmount !== undefined && value > toRaw(o.maxAmount, t.decimals)) {
+      return { paid: false, status: 402, body: "", price, note: `the site asks ${price}, more than the ${o.maxAmount} ${t.symbol} you allowed for this request` };
+    }
+    const payTo = new PublicKey(req.payTo);
+    const feePayer = new PublicKey(String(req.extra!.feePayer));
+    if (feePayer.equals(key.publicKey)) return { paid: false, status: 402, body: "", price, note: "the site named this agent as the fee payer; refused" };
+
+    // 1. an earlier payment the seller never collected goes back first (the relay funds only an empty account)
+    await sweepX402(t.mint).catch(() => null);
+    // 2. exactly the price, out of the vault through the program (caps, guardian, owner approval when held)
+    const intent = `x402: pay ${price} for ${req.resource || url}${req.description ? ` (${req.description})` : ""}${o.reason ? `. ${o.reason}` : ""}`;
+    let op = await pay(t.mint, key.publicKey, value, intent, { url: req.resource || url, payTo: payTo.toBase58() });
+    if (op.status === "held" && o.waitForApprovalMs) {
+      const after = await waitForDecision(op.id, o.waitForApprovalMs);
+      op = { ...op, status: after.status, tx: after.tx ?? op.tx, reasons: after.reasons ?? op.reasons };
+    }
+    if (op.status !== "confirmed") return { paid: false, status: 402, body: "", price, op, note: `Killswitch did not approve the payment (${op.status})` };
+
+    // 3. the x402 transfer itself, from the agent's account to the seller, the site's facilitator paying the fee
+    // a version-0 transaction (what sites advertise in extra.transactionVersions), partially signed by the agent
+    const { blockhash } = await api<{ blockhash: string }>("/v1/sol/blockhash");
+    const mint = new PublicKey(t.mint);
+    const message = new TransactionMessage({
+      payerKey: feePayer,
+      recentBlockhash: blockhash,
+      instructions: [
+        ComputeBudgetProgram.setComputeUnitLimit({ units: 20_000 }),
+        ComputeBudgetProgram.setComputeUnitPrice({ microLamports: 1 }),
+        createTransferCheckedInstruction(getAssociatedTokenAddressSync(mint, key.publicKey, true), mint, getAssociatedTokenAddressSync(mint, payTo, true), key.publicKey, value, t.decimals),
+      ],
+    }).compileToV0Message();
+    const vtx = new VersionedTransaction(message);
+    vtx.sign([key]);
+    const transaction = Buffer.from(vtx.serialize()).toString("base64");
+    const paidRes = await get(url, { ...init, headers: { ...(o.headers ?? {}), ...x402Headers(ask, req, { transaction }) } });
+    const settlement = readX402Receipt(paidRes);
+    const result: SolanaX402Result = { paid: paidRes.ok, status: paidRes.status, body: await paidRes.text(), price, payTo: req.payTo, op, settlement };
+    if (!paidRes.ok || settlement?.success === false) {
+      // not collected: the money goes back to the wallet
+      const back = await sweepX402(t.mint).catch(() => null);
+      if (back) result.refunded = back;
+      result.paid = false;
+      result.note = `the site refused the payment after Killswitch approved it${back ? `; ${back} went back to the wallet` : ""}`;
+    }
+    return result;
   }
 
   /** What `amount` of `sell` would buy now (whole tokens). */
@@ -151,7 +276,7 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
     return api<any>(`/v1/sol/ops/${id}`);
   }
 
-  return { address: key.publicKey.toBase58(), status, balances, transfer, quote, swap, waitForDecision };
+  return { address: key.publicKey.toBase58(), status, balances, transfer, quote, swap, payX402, sweepX402, waitForDecision };
 }
 
 export type KillswitchSolanaAgent = ReturnType<typeof createKillswitchSolanaAgent>;

@@ -20,6 +20,12 @@ export type SolSubmitInput = {
   signature: string; intent?: string | null;
   /** optional: the person `to` belongs to, when `to` is their associated token account that may not exist yet */
   toOwner?: string;
+  /**
+   * An x402 payment (fund, then pay): the wallet can't sign an x402 transfer itself (its vault belongs to the program),
+   * so exactly the price moves to the agent's own token account (`to`), and the agent pays the seller from there. The
+   * guardian judges the seller (`payTo`), not the agent's account; the agent's account must be empty first.
+   */
+  x402?: { url: string; payTo: string };
 };
 export type SolResult = {
   id: string; status: string; verdict: string; reasons: string[]; tx?: string; paused?: boolean; llm?: LlmReview | null; remaining?: Record<string, string>;
@@ -107,20 +113,32 @@ export async function submit(input: SolSubmitInput): Promise<SolResult> {
   // a trading / auto-buy agent may only swap (the program refuses it too)
   if ((await sol.readSwapRules(walletKey, agentId))?.buyMints.length) throw new ClientError("this agent may only swap (trading or auto-buy), not send payments");
 
+  const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+  // x402: the money goes to the agent's own token account for this mint, and only when it is empty (one payment at a
+  // time); the seller is who the guardian judges and who the activity shows
+  let seller: PublicKey | null = null;
+  if (input.x402) {
+    seller = need(input.x402.payTo, "x402.payTo");
+    if (!/^https?:\/\//.test(String(input.x402.url ?? ""))) throw new ClientError("x402.url must be an http(s) URL");
+    if (!getAssociatedTokenAddressSync(mint, agent.sessionKey, true).equals(to)) throw new ClientError("an x402 payment is funded to the agent's own token account");
+    if ((await sol.tokenAccountOwner(to)) && (await sol.tokenBalance(to)) > 0n) throw new ClientError("the agent's x402 account still holds an earlier payment; sweep it back first");
+    await sol.ensureTokenAccount(mint, agent.sessionKey);
+  }
   // paying someone who has never held this token: their associated token account is created first (the relay pays)
-  if (input.toOwner && !(await sol.tokenAccountOwner(to))) {
+  else if (input.toOwner && !(await sol.tokenAccountOwner(to))) {
     const person = need(input.toOwner, "toOwner");
-    const { getAssociatedTokenAddressSync } = await import("@solana/spl-token");
     if (!getAssociatedTokenAddressSync(mint, person, true).equals(to)) throw new ClientError("to is not toOwner's token account for this mint");
     await sol.ensureTokenAccount(mint, person);
   }
-  const recipientOwner = await sol.tokenAccountOwner(to);
+  const recipientOwner = seller ?? (await sol.tokenAccountOwner(to));
   const id = randomUUID();
-  const summary = `send ${sol.fmt(mint, amount)} to ${sol.short(recipientOwner ?? to)}`;
+  const summary = seller
+    ? `x402: pay ${sol.fmt(mint, amount)} to ${sol.short(seller)} for ${hostOf(input.x402!.url)}`
+    : `send ${sol.fmt(mint, amount)} to ${sol.short(recipientOwner ?? to)}`;
   store.insertOp({
     id, wallet: walletKey.toBase58(), agent_id: agentHex, nonce: Number(nonce), mint: mint.toBase58(), recipient: to.toBase58(),
     recipient_owner: recipientOwner?.toBase58() ?? null, amount: amount.toString(), deadline: Number(deadline), signature: Buffer.from(signature).toString("hex"),
-    intent, source: "relay", status: "pending", summary,
+    intent, source: "relay", status: "pending", summary, kind: seller ? "x402" : undefined,
   });
   const req: sol.TransferRequest = { wallet: walletKey, agent, mint, to, amount, nonce, deadline, signature };
   const limit = agent.limits.find((l) => l.mint.equals(mint));
@@ -156,13 +174,22 @@ export async function submit(input: SolSubmitInput): Promise<SolResult> {
     store.updateOp(id, { status: "held", verdict: "hold", reasons: JSON.stringify(reasons) });
     return { id, status: "held", verdict: "hold", reasons: llm ? [...reasons, ...llm.reasons] : reasons, llm };
   }
-  return execute(id, req, needsCosign, needsCosign ? "cosign" : "allow", reasons, llm);
+  return execute(id, req, needsCosign, needsCosign ? "cosign" : "allow", reasons, llm, seller);
 }
 
-async function execute(id: string, req: sol.TransferRequest, cosign: boolean, verdict: string, reasons: string[], llm?: LlmReview | null): Promise<SolResult> {
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url.slice(0, 60);
+  }
+};
+
+/** Pays. `seller`: an x402 payment's real recipient (the money itself goes to the agent's account, to pay them). */
+async function execute(id: string, req: sol.TransferRequest, cosign: boolean, verdict: string, reasons: string[], llm?: LlmReview | null, seller?: PublicKey | null): Promise<SolResult> {
   try {
     const tx = await sol.submitTransfer(req, cosign);
-    const who = (await sol.tokenAccountOwner(req.to)) ?? req.to;
+    const who = seller ?? (await sol.tokenAccountOwner(req.to)) ?? req.to;
     store.addRecipient(req.wallet.toBase58(), who.toBase58());
     store.updateOp(id, { status: "confirmed", verdict, cosigned: cosign ? 1 : 0, tx, reasons: JSON.stringify(reasons) });
     return { id, status: "confirmed", verdict, reasons, tx, llm, remaining: await remainingOf(req.wallet, req.agent.agentId) };
@@ -232,7 +259,52 @@ export async function decide(id: string, approve: boolean, ownerSignature: strin
   };
   const limit = agent.limits.find((l) => l.mint.equals(req.mint));
   const cosign = !!limit && req.amount > limit.cosignAbove;
-  return execute(id, req, cosign, cosign ? "cosign" : "allow", [...reasons, "approved by owner"]);
+  return execute(id, req, cosign, cosign ? "cosign" : "allow", [...reasons, "approved by owner"], null, op.kind === "x402" && op.recipient_owner ? new PublicKey(op.recipient_owner) : null);
+}
+
+// ------------------------------------------------------------------ x402 sweep
+/**
+ * Returns what is left in an agent's x402 account (a payment the seller never collected) to the wallet's vault. The
+ * agent signs the transfer (the account is its own); the relay checks it is exactly that, adds its fee signature and
+ * sends it, so the agent needs no SOL. Nothing else is co-signed this way.
+ */
+export async function sweepX402(input: { wallet: string; agentId: string; tx: string }): Promise<{ tx: string; amount: string }> {
+  const walletKey = need(input.wallet, "wallet");
+  const agent = await sol.readAgent(walletKey, agentIdBytes(input.agentId));
+  if (!agent?.exists) throw new ClientError("agent has no permission on this wallet");
+  const { Transaction, ComputeBudgetProgram } = await import("@solana/web3.js");
+  const { TOKEN_PROGRAM_ID, decodeTransferCheckedInstruction, getAssociatedTokenAddressSync } = await import("@solana/spl-token");
+  let tx: InstanceType<typeof Transaction>;
+  try {
+    tx = Transaction.from(Buffer.from(String(input.tx ?? ""), "base64"));
+  } catch {
+    throw new ClientError("not a Solana transaction");
+  }
+  if (!tx.feePayer?.equals(sol.relayer.publicKey)) throw new ClientError("the relayer must be the fee payer");
+  const transfers = tx.instructions.filter((i) => i.programId.equals(TOKEN_PROGRAM_ID));
+  if (transfers.length !== 1 || tx.instructions.some((i) => !i.programId.equals(TOKEN_PROGRAM_ID) && !i.programId.equals(ComputeBudgetProgram.programId))) {
+    throw new ClientError("a sweep is one token transfer and nothing else");
+  }
+  let d: ReturnType<typeof decodeTransferCheckedInstruction>;
+  try {
+    d = decodeTransferCheckedInstruction(transfers[0]);
+  } catch {
+    throw new ClientError("a sweep is a TransferChecked");
+  }
+  const mint = d.keys.mint.pubkey;
+  if (!sol.tokenByMint(mint)) throw new ClientError("not a token this wallet uses");
+  if (!d.keys.owner.pubkey.equals(agent.sessionKey)) throw new ClientError("only the agent's own account is swept");
+  if (!d.keys.source.pubkey.equals(getAssociatedTokenAddressSync(mint, agent.sessionKey, true))) throw new ClientError("not the agent's x402 account");
+  if (!d.keys.destination.pubkey.equals(sol.vaultAta(walletKey, mint))) throw new ClientError("a sweep goes back to the wallet's vault only");
+  // the relay pays this fee: only for a real amount the account holds
+  if (d.data.amount <= 0n || (await sol.tokenBalance(d.keys.source.pubkey)) < d.data.amount) throw new ClientError("nothing to sweep");
+  tx.partialSign(sol.relayer);
+  if (!tx.verifySignatures()) throw new ClientError("the agent's signature is missing or wrong");
+  const sig = await sol.conn.sendRawTransaction(tx.serialize(), { preflightCommitment: "confirmed" });
+  const res = await sol.conn.confirmTransaction({ signature: sig, blockhash: tx.recentBlockhash!, lastValidBlockHeight: (await sol.conn.getBlockHeight()) + 150 }, "confirmed");
+  if (res.value.err) throw new ClientError(`sweep failed on-chain: ${JSON.stringify(res.value.err)}`);
+  console.log(`[solana][x402] swept ${sol.fmt(mint, d.data.amount)} from "${agent.label}" back to ${sol.short(walletKey)}`);
+  return { tx: sig, amount: d.data.amount.toString() };
 }
 
 // ------------------------------------------------------------------ swaps

@@ -14,6 +14,12 @@
       "name": "SOL (test token)",
       "mint": "4kxHY8gUxyjoED3Q4RZMaztQGrpgnxeQK81CDbt1bmdE",
       "decimals": 9
+    },
+    "CUSDC": {
+      "symbol": "cUSDC",
+      "name": "USDC (Circle devnet, faucet.circle.com): what public x402 sites charge on devnet",
+      "mint": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+      "decimals": 6
     }
   },
   "dex": {

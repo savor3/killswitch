@@ -31,4 +31,6 @@ async function agent(label: string, limits: any[], buy: PublicKey[] | null) {
 }
 const trader = await agent("Trading bot", [lim(USDC, 50_000_000n), lim(SOLT, 500_000_000n)], [SOLT, USDC]);
 const payer = await agent("Payments bot", [lim(USDC, 50_000_000n)], null);
-console.log(JSON.stringify({ owner: owner.publicKey.toBase58(), wallet: wallet.toBase58(), trader, payer }));
+// KS_PRINT_OWNER_KEY=1 adds this fixture's (throwaway, devnet) owner key, for tests that pause an agent as the owner
+const ownerKey = process.env.KS_PRINT_OWNER_KEY ? { ownerKey: anchor.utils.bytes.bs58.encode(owner.secretKey) } : {};
+console.log(JSON.stringify({ owner: owner.publicKey.toBase58(), wallet: wallet.toBase58(), trader, payer, ...ownerKey }));

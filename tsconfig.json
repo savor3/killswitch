@@ -9,7 +9,9 @@
     "jsx": "react-jsx",
     "lib": ["ES2022", "DOM"],
     "types": ["node"],
-    "allowImportingTsExtensions": false
+    "allowImportingTsExtensions": false,
+    // the ElizaOS dev install lives in packages/eliza; the Solana Eliza plugin type-checks against the same one
+    "paths": { "@elizaos/core": ["./packages/eliza/node_modules/@elizaos/core"] }
   },
   "include": ["shared", "services", "packages", "scripts", "apps/dashboard/src", "apps/landing/src", "token/*.ts"]
 }

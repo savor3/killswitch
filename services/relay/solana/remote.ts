@@ -14,7 +14,7 @@ import { db } from "../db.js";
 import { ClientError } from "../guardian.js";
 import { seal, unseal } from "../keystore.js";
 import {
-  SCOPE_NAME, baseUrl, clientOf, completeRequest, connection, internalRelay, openRequest, remoteNetworks, revokeConnection, tokenConnection,
+  SCOPE_NAME, baseUrl, clientOf, completeRequest, connection, internalRelay, openRequest, publicFetch, remoteNetworks, revokeConnection, tokenConnection,
   type Connection,
 } from "../remote.js";
 import * as sol from "./chain.js";
@@ -98,7 +98,8 @@ export function mountSolanaRemote(app: Hono) {
     if (t.conn.network !== "solana") return deny(`this connection is for Base: use ${baseUrl(c)}/mcp`);
     const agent = createKillswitchSolanaAgent({ relayUrl: internalRelay(), wallet: t.conn.account, agentId: t.conn.agent_id, sessionKey: unseal(t.conn.key_sealed) });
     const server = new McpServer(SERVER_INFO);
-    registerSolanaWalletTools(server, agent);
+    // the hosted server fetches x402 sites for the AI: only public addresses (as on Base)
+    registerSolanaWalletTools(server, agent, { fetch: publicFetch });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     await server.connect(transport);
     return transport.handleRequest(c.req.raw, {

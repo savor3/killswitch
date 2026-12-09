@@ -380,10 +380,13 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
         "});",
         "const actions = agentkit.getActions(); // give these to your AI model as tools",
         "",
-        "// try it: the wallet's status, then a 1 USDC payment",
+        "// check the setup: prints this agent's status and limits (nothing is spent)",
         'const run = (name, args) => actions.find((a) => a.name === name).invoke(args);',
         'console.log(await run("wallet_status", {}));',
-        `console.log(await run("wallet_send", { token: "USDC", to: "${app.owner.address}", amount: "1", reason: "test payment to the owner" }));`,
+        "",
+        "// your AI spends: pass `actions` to your agent as tools (LangChain: getLangChainTools(agentkit),",
+        "// Vercel AI SDK: getVercelAITools(agentkit)); it calls them when the user asks.",
+        `// manual test payment, remove the // to run: console.log(await run("wallet_send", { token: "USDC", to: "${app.owner.address}", amount: "1", reason: "test payment" }));`,
         "",
         "# 4. Run it",
         "node --env-file=.env agent.mjs",
@@ -444,7 +447,7 @@ function Connect({ app, open, c: cNow, onClose }: { app: App; open: boolean; c: 
     chatgpt:
       "ChatGPT → Settings → Connectors (developer mode) → add this link. You approve it in this app, and ChatGPT gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid ChatGPT plan.",
     agentkit:
-      "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status and pays 1 USDC back to your own wallet. Already have an AgentKit agent? Add only the .env lines and killswitchActionProvider to it, and move the money it spends into this protected wallet.",
+      "Coinbase AgentKit: four steps, ready to run. It prints your wallet's status (nothing is spent). Then give the actions to your AI as tools (LangChain, Vercel AI SDK, any model) and it pays when you ask. Already have an AgentKit agent? Add only the .env lines and killswitchActionProvider to it, and move the money it spends into this protected wallet.",
     eliza:
       "ElizaOS (v1 and v2): install the plugin, put these values in your project's .env and add the plugin to your character (a JSON character: \"killswitch-eliza\" in its plugins, the values in settings.secrets). Your agent gets KILLSWITCH_WALLET_STATUS, KILLSWITCH_SEND, KILLSWITCH_SWAP and KILLSWITCH_PAY_X402, and knows its limits before it replies. Already paying from another wallet? Move that money into this protected wallet.",
     game: "Virtuals GAME: four steps, ready to run. It needs a GAME API key from console.game.virtuals.io (free to start). The agent gets a Killswitch worker with wallet_status, wallet_send, wallet_swap and wallet_pay_x402, and sees its limits on every step. Already have a GAME agent? Add the .env lines and killswitchWorker(...) to its workers, and move the money it spends into this protected wallet.",

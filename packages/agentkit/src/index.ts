@@ -137,7 +137,7 @@ export function killswitchSolanaConfigFromEnv(env: Record<string, string | undef
   return { relayUrl: env.KS_RELAY ?? "https://usekillswitch.xyz", wallet: need("KS_SOL_WALLET"), agentId: need("KS_SOL_AGENT_ID"), sessionKey: need("KS_SOL_SESSION_KEY") };
 }
 
-/** The Killswitch actions on Solana: wallet_status, wallet_send (payments agents) and wallet_swap (trading, auto-buy). */
+/** The Killswitch actions on Solana: wallet_status, wallet_send and wallet_pay_x402 (payments agents), wallet_swap (trading, auto-buy). */
 export class KillswitchSolanaActionProvider extends ActionProvider<WalletProvider> {
   private readonly run: ReturnType<typeof solanaWalletActions>;
 
@@ -153,7 +153,10 @@ export class KillswitchSolanaActionProvider extends ActionProvider<WalletProvide
       schema: z.object(zodShape(z, spec)),
       invoke: invoke as (a: any) => Promise<string>,
     });
-    return [action(SOLANA_ACTIONS.status, () => this.run.status()), action(SOLANA_ACTIONS.send, this.run.send), action(SOLANA_ACTIONS.swap, this.run.swap)];
+    return [
+      action(SOLANA_ACTIONS.status, () => this.run.status()), action(SOLANA_ACTIONS.send, this.run.send), action(SOLANA_ACTIONS.swap, this.run.swap),
+      action(SOLANA_ACTIONS.payX402, this.run.payX402),
+    ];
   }
 
   /** Any network: the actions run on the Killswitch wallet on Solana, through the relay. */

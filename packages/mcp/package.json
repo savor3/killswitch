@@ -1,6 +1,6 @@
 {
   "name": "killswitch-wallet-mcp",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Killswitch wallet for AI agents (MCP server, Base and Solana): spend only inside the owner's on-chain limits.",
   "type": "module",
   "bin": {

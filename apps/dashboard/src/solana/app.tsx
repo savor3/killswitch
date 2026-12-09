@@ -148,12 +148,12 @@ export function SolanaApp() {
   const usdc = cfg ? cfg.tokens.USDC ?? Object.values(cfg.tokens)[0] : null;
   const solTok = cfg?.tokens.SOL ?? null;
   // USD prices: USDC at 1, SOL at what the exchange gives for one now
-  const [prices, setPrices] = useState<Record<string, number>>({ USDC: 1 });
+  const [prices, setPrices] = useState<Record<string, number>>({ USDC: 1, cUSDC: 1 });
   useEffect(() => {
     if (!cfg?.dex || !solTok || !usdc) return;
     const load = () =>
       api<{ out: string }>(`/v1/sol/quote?sell=${solTok.mint}&buy=${usdc.mint}&amountIn=${10 ** solTok.decimals}`)
-        .then((q) => setPrices({ USDC: 1, SOL: Number(q.out) / 10 ** usdc.decimals }), () => {});
+        .then((q) => setPrices({ USDC: 1, cUSDC: 1, SOL: Number(q.out) / 10 ** usdc.decimals }), () => {});
     load();
     const t = setInterval(load, 60_000);
     return () => clearInterval(t);

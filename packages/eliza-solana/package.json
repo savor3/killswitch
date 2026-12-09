@@ -1,0 +1,43 @@
+{
+  "name": "killswitch-eliza-solana",
+  "version": "0.2.0",
+  "description": "Killswitch for ElizaOS on Solana: give an Eliza agent a Solana wallet it can only spend inside the owner's on-chain limits.",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "peerDependencies": {
+    "@elizaos/core": ">=1.0.0"
+  },
+  "dependencies": {
+    "@solana/web3.js": "^1.98.0"
+  },
+  "keywords": [
+    "elizaos",
+    "eliza",
+    "plugin",
+    "solana",
+    "ai-agent",
+    "wallet",
+    "spending-limits",
+    "killswitch"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/savor3/killswitch.git",
+    "directory": "packages/eliza-solana"
+  }
+}
