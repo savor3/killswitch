@@ -22,6 +22,14 @@
       "decimals": 6
     }
   },
+  "staking": {
+    "_note": "$KILL staking and guardian bonds (solana/programs/ks_kill, token/solana-staking-testnet.json); KILL is the LayerZero OFT bridged from Base",
+    "programId": "AQjLKvKovC2yS2TB8JkR15BmhWTcvWBuxfrut1mNZW4r",
+    "mint": "2WXiwZBBNS3oJHnP9U6LRoCjDf1QzJdVxYgeVZs5L92i",
+    "decimals": 9,
+    "pool": "Ed3zu1sGAztEhmUAWuUbWcHC8m8ZTZ5hdXCVUGVVYARG",
+    "registry": "3sZufvd4EJUSkThmyVDQKTJnBFcgjf1DWnaynVjLsq6Q"
+  },
   "dex": {
     "kind": "testdex",
     "program": "HkbsnX7S8eKH5ad7rELJoUcP9CAAoq8oib97hsN6nCms",

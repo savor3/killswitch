@@ -11,6 +11,7 @@ import * as guard from "./guardian.js";
 import * as store from "./store.js";
 import { keystoreReady } from "../keystore.js";
 import { mountSolanaRemote } from "./remote.js";
+import { mountStaking, stakingProgram } from "./staking.js";
 
 const send = (c: any, v: unknown, status = 200) =>
   c.body(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x instanceof PublicKey ? x.toBase58() : x)), status, { "content-type": "application/json" });
@@ -48,8 +49,10 @@ export function mountSolana(app: Hono) {
     send(c, {
       cluster: sol.solDep.cluster, programId: sol.program.programId.toBase58(), rpc: sol.solDep.rpc, tokens: sol.solDep.tokens,
       guardian: sol.guardian.publicKey.toBase58(), relayer: sol.relayer.publicKey.toBase58(), dex: dexJson(),
+      staking: sol.solDep.staking ? { programId: sol.solDep.staking.programId, mint: sol.solDep.staking.mint, decimals: sol.solDep.staking.decimals } : null,
     }),
   );
+  mountStaking(app, send);
 
   app.get("/v1/sol/wallets", async (c) => send(c, { wallets: (await sol.listWallets(key(c.req.query("owner") ?? "", "owner"))).map((w) => w.toBase58()) }));
 
@@ -124,7 +127,9 @@ export function mountSolana(app: Hono) {
   // sends them through its own Solana connection, so the browser never needs an RPC (or our RPC key). Only
   // Killswitch-related transactions, fully signed, are forwarded; the owner pays the fee.
   app.get("/v1/sol/blockhash", async (c) => send(c, await sol.conn.getLatestBlockhash("confirmed")));
-  const allowed = [sol.program.programId, SystemProgram.programId, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, ComputeBudgetProgram.programId];
+  // the owner's own Killswitch transactions, and $KILL staking / guardian bonds (the person's own KILL)
+  const ours = [sol.program.programId, ...(stakingProgram ? [stakingProgram.programId] : [])];
+  const allowed = [...ours, SystemProgram.programId, TOKEN_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, ComputeBudgetProgram.programId];
   app.post("/v1/sol/tx", async (c) => {
     const body = await c.req.json().catch(() => ({}));
     let tx: Transaction;
@@ -133,7 +138,7 @@ export function mountSolana(app: Hono) {
     } catch {
       throw new ClientError("not a Solana transaction");
     }
-    if (!tx.instructions.some((i) => i.programId.equals(sol.program.programId))) throw new ClientError("only Killswitch transactions are sent");
+    if (!tx.instructions.some((i) => ours.some((p) => p.equals(i.programId)))) throw new ClientError("only Killswitch transactions are sent");
     if (tx.instructions.some((i) => !allowed.some((p) => p.equals(i.programId)))) throw new ClientError("unexpected program in the transaction");
     if (!tx.verifySignatures()) throw new ClientError("the transaction is not fully signed");
     const raw = tx.serialize();

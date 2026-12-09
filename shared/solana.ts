@@ -6,6 +6,8 @@ import { ed25519 } from "@noble/curves/ed25519";
 import idl from "../solana/killswitch.idl.json";
 
 export const KILLSWITCH_SOLANA_IDL = idl;
+/** $KILL staking and guardian bonds on Solana (solana/programs/ks_kill). */
+export { default as KS_KILL_IDL } from "../solana/ks_kill.idl.json";
 export const KILLSWITCH_PROGRAM_ID = new PublicKey(idl.address);
 const OP_TAG = Buffer.from("KILLSWITCH_OP_V1");
 

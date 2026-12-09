@@ -5,6 +5,8 @@ export type SolToken = { symbol: string; mint: string; decimals: number; faucet?
 export type SolCfg = {
   cluster: string; programId: string; rpc: string; guardian: string; relayer: string; tokens: Record<string, SolToken>;
   dex: { program: string; kind: string } | null;
+  /** $KILL staking and guardian bonds (null: not on this network) */
+  staking?: { programId: string; mint: string; decimals: number } | null;
 };
 export type SolLimit = {
   mint: string; symbol: string; decimals: number; maxPerPeriod: string; cosignAbove: string; period: number; remaining: string;
@@ -26,7 +28,7 @@ export type SolOp = {
   label: string;
 };
 
-export type Page = "home" | "agents" | "activity" | "settings";
+export type Page = "home" | "agents" | "activity" | "staking" | "settings";
 export type Theme = "system" | "light" | "dark";
 export type Created = { label: string; agentId: string; key: string; kind?: AgentKind };
 export type AgentKind = "payments" | "trader" | "autobuy" | "api";
@@ -60,6 +62,8 @@ export type SolApp = {
   setTheme: (t: Theme) => void; guardianPaused: (a: SolAgent) => boolean;
   grantForApp: (req: ConnectReq, f: GrantForm) => Promise<void>; declineApp: (req: ConnectReq) => Promise<void>;
   signText: (text: string) => Promise<string>;
+  /** Build instructions, sign in Phantom, send through the relay (the owner pays the fee). */
+  run: (label: string, ixs: () => Promise<import("@solana/web3.js").TransactionInstruction[]>, done: string, title?: string) => Promise<boolean>;
 };
 
 export const SOL_EXPLORER = (kind: "tx" | "address", v: string) => `https://explorer.solana.com/${kind}/${v}?cluster=devnet`;

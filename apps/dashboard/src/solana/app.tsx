@@ -16,6 +16,7 @@ import { Skeleton, Steps } from "../pages";
 import { Boot } from "../shell";
 import { Icon, usd } from "../ui";
 import { ActivityPage, AgentsPage, Flows, HomePage, SettingsPage, switchToBase } from "./views";
+import { SolStakingPage } from "./staking";
 import {
   SOL_EXPLORER, idHex, shortSol, toRaw, units, type Created, type GrantForm, type Page, type Panel, type Pend, type Sheet,
   KINDS, type ConnectReq, type SolAgent, type SolApp, type SolCfg, type SolOp, type SolWallet, type Theme,
@@ -62,9 +63,10 @@ const NAV: { id: Page; label: string; icon: string }[] = [
   { id: "home", label: "Home", icon: "home" },
   { id: "agents", label: "Agents", icon: "bot" },
   { id: "activity", label: "Activity", icon: "activity" },
+  { id: "staking", label: "Staking", icon: "lock" },
   { id: "settings", label: "Settings", icon: "settings" },
 ];
-const TITLE: Record<Page, string> = { home: "Home", agents: "Agents", activity: "Activity", settings: "Settings" };
+const TITLE: Record<Page, string> = { home: "Home", agents: "Agents", activity: "Activity", staking: "Staking", settings: "Settings" };
 const pageFromHash = (): Page => {
   const h = location.hash.slice(1);
   return (NAV.some((n) => n.id === h) ? h : "home") as Page;
@@ -442,7 +444,7 @@ export function SolanaApp() {
       ? {
           cfg, usdc, owner, info, ops, held, busy, pend, wallets: wallets ?? [], wallet, theme,
           go, ask: setSheet, open: setPanel, decide, agentTx, grant, killAll, withdraw, faucet, createWallet, setWallet, disconnect, setTheme, guardianPaused,
-          grantForApp, declineApp, signText, prices, sol: solTok,
+          grantForApp, declineApp, signText, prices, sol: solTok, run,
         }
       : null;
     const total = info && cfg ? Object.values(cfg.tokens).reduce((s, t) => s + units(info.balances[t.symbol] ?? "0", t.decimals) * (prices[t.symbol] ?? 0), 0) : null;
@@ -473,6 +475,7 @@ export function SolanaApp() {
                 {page === "home" && <HomePage app={app} />}
                 {page === "agents" && <AgentsPage app={app} />}
                 {page === "activity" && <ActivityPage app={app} />}
+                {page === "staking" && <SolStakingPage app={app} />}
                 {page === "settings" && <SettingsPage app={app} />}
               </div>
             )}

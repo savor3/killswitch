@@ -24,8 +24,9 @@ const read = (fn: string, args: unknown[] = []) => pub.readContract({ address: h
 
 const amount = parseUnits(amountStr, 18);
 const p = { dstEid: sol.eid, to: toHex(to.toBytes()), amountLD: amount, minAmountLD: amount, extraOptions: "0x" as Hex, composeMsg: "0x" as Hex, oftCmd: "0x" as Hex };
-const supply0 = await read("totalSupply");
-const [b0, s0] = [await read("balanceOf", [me.address]), await solBal()];
+const supply0: bigint = await read("totalSupply");
+const b0: bigint = await read("balanceOf", [me.address]);
+const s0: bigint = await solBal();
 console.log(`Base: owner holds ${formatUnits(b0, 18)} KILL, Base supply ${formatUnits(supply0, 18)} · Solana ${recipient}: ${formatUnits(s0, sol.localDecimals)} KILL`);
 const fee = (await read("quoteSend", [p, false])) as { nativeFee: bigint; lzTokenFee: bigint };
 const hash = await wallet.writeContract({ address: home, abi: art.abi, functionName: "send", args: [p, fee, me.address], value: fee.nativeFee });
@@ -35,7 +36,7 @@ const start = Date.now();
 for (;;) {
   const s = await solBal();
   if (s - s0 === parseUnits(amountStr, sol.localDecimals)) {
-    const supply1 = await read("totalSupply");
+    const supply1: bigint = await read("totalSupply");
     console.log(`arrived on Solana after ${Math.round((Date.now() - start) / 1000)} s: ${formatUnits(s, sol.localDecimals)} KILL`);
     console.log(`Base supply ${formatUnits(supply0, 18)} -> ${formatUnits(supply1, 18)} (burned ${formatUnits(supply0 - supply1, 18)}); minted on Solana ${formatUnits(s - s0, sol.localDecimals)}: total unchanged`);
     console.log(`PASS  Base -> Solana`);

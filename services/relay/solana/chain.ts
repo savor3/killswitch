@@ -11,7 +11,9 @@ import { makeDex, type DexConfig } from "./dex.js";
 const { AnchorProvider, BN, Program, Wallet } = anchor;
 
 export type SolToken = { symbol: string; mint: string; decimals: number; faucet?: boolean; name?: string };
-export type SolDeployment = { cluster: string; rpc: string; programId: string; tokens: Record<string, SolToken>; dex?: DexConfig };
+/** $KILL staking and guardian bonds (solana/programs/ks_kill) */
+export type SolStaking = { programId: string; mint: string; decimals: number; pool: string; registry: string };
+export type SolDeployment = { cluster: string; rpc: string; programId: string; tokens: Record<string, SolToken>; dex?: DexConfig; staking?: SolStaking };
 
 export const solDep: SolDeployment = JSON.parse(readFileSync(process.env.KS_SOLANA_DEPLOYMENT!, "utf8"));
 export const conn = new Connection(process.env.KS_SOLANA_RPC ?? solDep.rpc, "confirmed");
