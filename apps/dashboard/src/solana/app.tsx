@@ -1,6 +1,6 @@
 // Killswitch on Solana (devnet), with the Base app's look: the side rail, the top bar, Home / Agents / Activity /
 // Settings, the same dialogs and drawers, and the same two-step start (connect, create the protected wallet).
-// The owner signs in Phantom; the relay sends the owner's transactions (the browser needs no Solana connection,
+// The owner signs in their wallet app (Phantom or Solflare); the relay sends the owner's transactions (the browser needs no Solana connection,
 // and never sees the RPC key) and puts agents' payments through the guardian.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 // the browser build of Anchor has named exports only (Node gets CommonJS with a default)
@@ -39,6 +39,7 @@ const ls = {
   set: (k: string, v: string) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch { /* private mode */ } },
 };
 
+/** The owner's Solana wallet app (Phantom, Solflare), the same few calls for each. */
 type Phantom = {
   publicKey: PublicKey | null;
   connect(o?: { onlyIfTrusted?: boolean }): Promise<{ publicKey: PublicKey }>;
@@ -48,14 +49,44 @@ type Phantom = {
   on?(ev: string, f: (...a: any[]) => void): void;
   off?(ev: string, f: (...a: any[]) => void): void;
 };
-const phantom = (): Phantom | null => {
-  const w = window as any;
-  return w.phantom?.solana ?? (w.solana?.isPhantom ? w.solana : null);
+export type WalletApp = "phantom" | "solflare";
+const WALLET_APPS: Record<WalletApp, { name: string; url: string; get: () => any }> = {
+  phantom: { name: "Phantom", url: "https://phantom.com/download", get: () => { const w = window as any; return w.phantom?.solana ?? (w.solana?.isPhantom ? w.solana : null); } },
+  solflare: { name: "Solflare", url: "https://solflare.com/download", get: () => { const w = window as any; return w.solflare?.isSolflare ? w.solflare : null; } },
 };
-/** Phantom hands back its own copy of PublicKey: use ours, so instanceof and equality checks hold. */
+/** Solflare connects without returning the key, can't connect "only if trusted", and returns a signature as bytes. */
+function adapt(app: WalletApp, raw: any): Phantom {
+  if (app === "phantom") return raw;
+  return {
+    get publicKey() { return raw.publicKey ?? null; },
+    async connect(o) {
+      if (o?.onlyIfTrusted && !raw.isConnected) throw new Error("not connected yet");
+      if (!raw.isConnected) await raw.connect();
+      return { publicKey: raw.publicKey };
+    },
+    disconnect: () => raw.disconnect(),
+    signTransaction: (tx) => raw.signTransaction(tx),
+    async signMessage(m, enc) {
+      const r = await raw.signMessage(m, enc);
+      return r?.signature ? r : { signature: r };
+    },
+    on: (ev, f) => raw.on?.(ev, f),
+    off: (ev, f) => raw.off?.(ev, f),
+  };
+}
+let chosen: WalletApp = "phantom";
+const choose = (a: WalletApp) => { chosen = a; try { localStorage.setItem("ks.sol.walletApp", a); } catch { /* private mode */ } };
+/** The connected wallet app's name, for the words on screen. */
+export const wn = () => WALLET_APPS[chosen].name;
+const installed = (a: WalletApp) => !!WALLET_APPS[a].get();
+const phantom = (): Phantom | null => {
+  const raw = WALLET_APPS[chosen].get();
+  return raw ? adapt(chosen, raw) : null;
+};
+/** The wallet app hands back its own copy of PublicKey: use ours, so instanceof and equality checks hold. */
 const own = (pk: { toString(): string }) => new PublicKey(pk.toString());
 /** The fee payer had no SOL: Solana says "Simulation failed", or that it found no prior credit. */
-const NO_SOL = "Your Phantom wallet needs a little SOL to pay the network fee. Get free devnet SOL at faucet.solana.com, then try again.";
+const NO_SOL = () => `Your ${wn()} wallet needs a little SOL to pay the network fee. Get free devnet SOL at faucet.solana.com, then try again.`;
 const noSol = (e: any) => /simulation failed|no record of a prior credit|insufficient (funds|lamports)/i.test(String(e?.message ?? e));
 const cancelled = (e: any) => /reject|denied|cancel|declin/i.test(String(e?.message ?? e));
 
@@ -96,7 +127,7 @@ export function SolanaApp() {
   }, []);
   useEffect(loadCfg, [loadCfg]);
 
-  // reconnect quietly if this site is already trusted in Phantom
+  // reconnect quietly if this site is already trusted in the wallet app
   useEffect(() => {
     const p = phantom();
     if (!p) {
@@ -105,7 +136,7 @@ export function SolanaApp() {
     }
     p.connect({ onlyIfTrusted: true }).then((r) => setOwner(own(r.publicKey)), () => {}).finally(() => setTrying(false));
   }, []);
-  // switching account in Phantom switches here too
+  // switching account in the wallet app switches here too
   useEffect(() => {
     const p = phantom();
     const on = (pk: PublicKey | null) => {
@@ -177,11 +208,11 @@ export function SolanaApp() {
       const last = ls.get("ks.sol.wallet");
       setWallet(wallets.includes(last) ? last : wallets[0] ?? "");
     }, () => setWallets([]));
-    // testnet: a little SOL so Phantom can pay the network fees
+    // testnet: a little SOL so the wallet app can pay the network fees
     setGasNote("");
     api<{ sent: boolean }>("/v1/sol/gas", { method: "POST", body: JSON.stringify({ address: owner.toBase58() }) }).then(
-      (r) => setGasNote(r.sent ? "We've sent your Phantom a little test SOL for the network fee." : ""),
-      () => setGasNote("We couldn't send test SOL this time (one gift per person a day). If your Phantom has none, get free devnet SOL at faucet.solana.com."),
+      (r) => setGasNote(r.sent ? `We've sent your ${wn()} a little test SOL for the network fee.` : ""),
+      () => setGasNote("We couldn't send test SOL this time (one gift per person a day). If your wallet has none, get free devnet SOL at faucet.solana.com."),
     );
   }, [owner, cfg, setWallet]);
 
@@ -209,29 +240,35 @@ export function SolanaApp() {
   const held = useMemo(() => ops.filter((o) => o.status === "held"), [ops]);
 
   // ---- actions
-  async function connect() {
+  async function connect(app?: WalletApp) {
+    if (app) choose(app);
     const p = phantom();
-    if (!p) throw new Error("Phantom isn't installed in this browser.");
+    if (!p) throw new Error(`${wn()} isn't installed in this browser.`);
     setOwner(own((await p.connect()).publicKey));
   }
   const disconnect = () => {
     phantom()?.disconnect().catch(() => {});
     ls.set("ks.sol.wallet", "");
     setOwner(null); setWallets(null); setWalletState(""); setInfo(null); setOps([]); setSheet(null); setPanel(null);
-    toasts.show({ tone: "ok", title: "Disconnected", text: "Phantom no longer shares its address with Killswitch here." });
+    toasts.show({ tone: "ok", title: "Disconnected", text: `${wn()} no longer shares its address with Killswitch here.` });
   };
   const clearPendSoon = () => setTimeout(() => setPend((x) => (x && x.stage !== "work" ? null : x)), 6000);
 
-  /** Build, sign in Phantom, send through the relay. */
-  async function run(label: string, ixs: () => Promise<TransactionInstruction[]>, done: string, title?: string) {
+  /** Build, sign in the owner's wallet app, send through the relay. `also`: a second wallet of the owner's (Solflare)
+   *  that signs first, for its own part (approving its own account). */
+  async function run(label: string, ixs: () => Promise<TransactionInstruction[]>, done: string, title?: string, also?: { name: string; wallet: Phantom }) {
     const p = phantom();
     if (!p || !owner) return false;
     setBusy(label);
-    setPend({ stage: "work", step: "Confirm in Phantom" });
+    setPend({ stage: "work", step: `Confirm in ${also?.name ?? wn()}` });
     try {
       const list = await ixs();
       const bh = await api<{ blockhash: string; lastValidBlockHeight: number }>("/v1/sol/blockhash");
-      const tx = new Transaction({ feePayer: owner, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight }).add(...list);
+      let tx = new Transaction({ feePayer: owner, blockhash: bh.blockhash, lastValidBlockHeight: bh.lastValidBlockHeight }).add(...list);
+      if (also) {
+        tx = await also.wallet.signTransaction(tx);
+        setPend({ stage: "work", step: `Now confirm in ${wn()}` });
+      }
       const signed = await p.signTransaction(tx);
       setPend({ stage: "work", step: "Confirming on Solana" });
       const r = await api<{ tx: string }>("/v1/sol/tx", { method: "POST", body: JSON.stringify({ tx: signed.serialize().toString("base64"), lastValidBlockHeight: bh.lastValidBlockHeight }) });
@@ -241,7 +278,7 @@ export function SolanaApp() {
       return true;
     } catch (e: any) {
       const no = cancelled(e);
-      const text = no ? "You closed it in Phantom. Nothing was sent." : noSol(e) ? NO_SOL : e?.message ?? String(e);
+      const text = no ? `You closed it in ${wn()}. Nothing was sent.` : noSol(e) ? NO_SOL() : e?.message ?? String(e);
       setPend({ stage: no ? "cancelled" : "failed", text });
       toasts.show({ tone: no ? "off" : "bad", title: no ? "Not signed" : "Didn't go through", text });
       return false;
@@ -343,40 +380,67 @@ export function SolanaApp() {
         .ownerWithdraw(new BN(toRaw(amount, t.decimals).toString()))
         .accounts({ owner: owner!, wallet: w, vault: vaultPda(w), mint, from: getAssociatedTokenAddressSync(mint, vaultPda(w), true), to, tokenProgram: TOKEN_PROGRAM_ID } as any)
         .instruction(),
-    ], `${amount} ${t.symbol} is in your Phantom wallet.`, "Withdrawn");
+    ], `${amount} ${t.symbol} is in your ${wn()} wallet.`, "Withdrawn");
   };
 
-  /** Fund from your own Phantom: approve the wallet's vault on your account (the total) and set the daily limit, in
-   *  one signature. The money stays in Phantom until a payment needs it. */
-  const setFunding = (symbol: string, daily: string, total: string) => {
+  /** A second wallet of the owner's (Solflare, next to the login wallet), connected just to sign its own part. */
+  async function secondWallet(app: WalletApp): Promise<{ name: string; wallet: Phantom; key: PublicKey } | null> {
+    const raw = WALLET_APPS[app].get();
+    if (!raw) {
+      toasts.show({ tone: "bad", title: `${WALLET_APPS[app].name} isn't in this browser`, text: `Install ${WALLET_APPS[app].name}, set it to Devnet, then try again.` });
+      return null;
+    }
+    const wallet = adapt(app, raw);
+    const key = own((await wallet.connect()).publicKey);
+    if (key.equals(owner!)) {
+      toasts.show({ tone: "bad", title: "Same wallet", text: `That ${WALLET_APPS[app].name} account is your login wallet: choose "${wn()}" instead.` });
+      return null;
+    }
+    return { name: WALLET_APPS[app].name, wallet, key };
+  }
+
+  /** Fund from your own wallet: the account it comes from approves the wallet's vault (the total), and the owner sets
+   *  the daily limit, in one transaction. From the login wallet, or from a second wallet (Solflare, like Coinbase next
+   *  to MetaMask on Base): then both sign. The money stays there until a payment needs it. */
+  const setFunding = async (symbol: string, daily: string, total: string, from: "login" | "solflare" = "login") => {
     const t = cfg!.tokens[symbol === "cUSDC" ? "CUSDC" : symbol] ?? Object.values(cfg!.tokens).find((x) => x.symbol === symbol)!;
     const mint = new PublicKey(t.mint);
     const w = new PublicKey(wallet);
-    const mine = getAssociatedTokenAddressSync(mint, owner!);
-    return run(`Letting your wallet top up from Phantom (${t.symbol})`, async () => [
-      createAssociatedTokenAccountIdempotentInstruction(owner!, mine, owner!, mint),
-      createApproveInstruction(mine, vaultPda(w), owner!, toRaw(total, t.decimals)),
+    const second = from === "solflare" ? await secondWallet("solflare").catch(() => null) : null;
+    if (from === "solflare" && !second) return false;
+    const holder = second?.key ?? owner!;
+    const src = getAssociatedTokenAddressSync(mint, holder);
+    const name = second?.name ?? wn();
+    return run(`Letting your wallet top up from ${name} (${t.symbol})`, async () => [
+      createAssociatedTokenAccountIdempotentInstruction(owner!, src, holder, mint),
+      createApproveInstruction(src, vaultPda(w), holder, toRaw(total, t.decimals)),
       await program!.methods
         .setFunding(new BN(toRaw(daily, t.decimals).toString()), new BN(86_400))
-        .accounts({ owner: owner!, wallet: w, mint, source: mine } as any)
+        .accounts({ owner: owner!, wallet: w, mint, source: src } as any)
         .instruction(),
-    ], `Up to ${daily} ${t.symbol} a day can now come from your Phantom when an agent needs it (${total} ${t.symbol} approved in total).`, "Funding on");
+    ], `Up to ${daily} ${t.symbol} a day can now come from your ${name} when an agent needs it (${total} ${t.symbol} approved in total).`, "Funding on", second ?? undefined);
   };
-  const removeFunding = (symbol: string) => {
+  const removeFunding = async (symbol: string) => {
     const t = Object.values(cfg!.tokens).find((x) => x.symbol === symbol)!;
     const mint = new PublicKey(t.mint);
     const w = new PublicKey(wallet);
-    return run(`Stopping top-ups from Phantom (${t.symbol})`, async () => [
-      createRevokeInstruction(getAssociatedTokenAddressSync(mint, owner!), owner!),
+    const f = info?.funding?.find((x) => x.mint === t.mint);
+    const holder = f?.sourceOwner ? new PublicKey(f.sourceOwner) : owner!;
+    // from a second wallet: it revokes its own approve (if it's here); either way Killswitch stops pulling at once
+    const second = holder.equals(owner!) ? null : await secondWallet("solflare").catch(() => null);
+    const revoke = holder.equals(owner!) || second?.key.equals(holder);
+    const name = holder.equals(owner!) ? wn() : "Solflare";
+    return run(`Stopping top-ups from ${name} (${t.symbol})`, async () => [
+      ...(revoke ? [createRevokeInstruction(f ? new PublicKey(f.source) : getAssociatedTokenAddressSync(mint, holder), holder)] : []),
       await program!.methods.removeFunding().accounts({ owner: owner!, wallet: w, funding: fundingPda(w, mint) } as any).instruction(),
-    ], `Nothing more can be taken from your Phantom for ${t.symbol}.`, "Funding off");
+    ], `Nothing more can be taken from your ${name} for ${t.symbol}.`, "Funding off", revoke && second ? second : undefined);
   };
 
   async function decide(op: SolOp, approve: boolean) {
     const p = phantom();
     if (!p) return false;
     setBusy(`decide-${op.id}`);
-    setPend({ stage: "work", step: "Sign in Phantom" });
+    setPend({ stage: "work", step: `Sign in ${wn()}` });
     try {
       const { signature } = await p.signMessage(new TextEncoder().encode(`Killswitch: ${approve ? "approve" : "deny"} operation ${op.id}`), "utf8");
       setPend({ stage: "work", step: approve ? "Sending the payment" : "Denying" });
@@ -391,7 +455,7 @@ export function SolanaApp() {
       return true;
     } catch (e: any) {
       const no = cancelled(e);
-      const text = no ? "You closed it in Phantom. Nothing changed." : e.message;
+      const text = no ? `You closed it in ${wn()}. Nothing changed.` : e.message;
       setPend({ stage: no ? "cancelled" : "failed", text });
       toasts.show({ tone: no ? "off" : "bad", title: "Not done", text });
       return false;
@@ -431,7 +495,7 @@ export function SolanaApp() {
     const ok = await run(`Granting ${label}`, () => grantIxs(f, agentId, new PublicKey(address)), grantDone(f), "Agent added");
     if (!ok) return;
     setBusy(`Granting ${label}`);
-    setPend({ stage: "work", step: `Sign in Phantom to connect ${req.client}` });
+    setPend({ stage: "work", step: `Sign in ${wn()} to connect ${req.client}` });
     try {
       const id = hex(agentId);
       const signature = await signText(`Killswitch: connect ${req.client} to agent ${id} on Solana wallet ${wallet} (request ${req.id})`);
@@ -441,7 +505,7 @@ export function SolanaApp() {
       location.href = r.redirect;
     } catch (e: any) {
       const no = cancelled(e);
-      setPend({ stage: no ? "cancelled" : "failed", text: no ? `You closed it in Phantom. The agent exists, but ${req.client} isn't connected yet: sign again.` : e.message });
+      setPend({ stage: no ? "cancelled" : "failed", text: no ? `You closed it in ${wn()}. The agent exists, but ${req.client} isn't connected yet: sign again.` : e.message });
       setBusy(null);
       clearPendSoon();
     }
@@ -576,7 +640,7 @@ function Account({ owner, onDisconnect }: { owner: PublicKey; onDisconnect: () =
         <Identicon address={idHex(a)} size={32} />
         <span className="acct-t">
           <b>{shortSol(a)}</b>
-          <span>Phantom</span>
+          <span>{wn()}</span>
         </span>
         <Icon name="updown" size={15} />
       </button>
@@ -599,7 +663,7 @@ function OwnerItems({ owner, head, close, onDisconnect }: { owner: PublicKey; he
           <Identicon address={idHex(a)} size={28} />
           <span>
             <b>{shortSol(a)}</b>
-            <span>Phantom · Solana Devnet</span>
+            <span>{wn()} · Solana Devnet</span>
           </span>
         </div>
       )}
@@ -723,9 +787,9 @@ function Unavailable({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-/** The two steps before the app: connect Phantom, create the protected wallet. Same layout as on Base. */
+/** The two steps before the app: connect the wallet app (Phantom or Solflare), create the protected wallet. Same layout as on Base. */
 function Start({ owner, busy, gasNote, onConnect, onCreate, onDisconnect }: {
-  owner: PublicKey | null; busy: string | null; gasNote: string; onConnect: () => Promise<void>; onCreate: () => void; onDisconnect: () => void;
+  owner: PublicKey | null; busy: string | null; gasNote: string; onConnect: (app: WalletApp) => Promise<void>; onCreate: () => void; onDisconnect: () => void;
 }) {
   const step = !owner ? 1 : 2;
   return (
@@ -742,7 +806,7 @@ function Start({ owner, busy, gasNote, onConnect, onCreate, onDisconnect }: {
           <p className="lead">Give any AI agent a wallet on Solana with hard limits. The Killswitch program enforces them, a guardian watches every move, and one tap stops everything.</p>
         </div>
         <ul className="ticks">
-          <li><Sq /> Your keys stay in Phantom. Agents get their own limited key.</li>
+          <li><Sq /> Your keys stay in {wn()}. Agents get their own limited key.</li>
           <li><Sq /> Daily caps the agent can't exceed, even if it's hacked.</li>
           <li><Sq /> One button to stop every agent at once.</li>
         </ul>
@@ -750,16 +814,16 @@ function Start({ owner, busy, gasNote, onConnect, onCreate, onDisconnect }: {
       <div className="onb-r">
         <div className="onb-card" key={step}>
           <Steps n={step} labels={["Connect wallet", "Protected wallet", "First agent"]} />
-          {step === 1 && <ConnectPhantom onConnect={onConnect} />}
+          {step === 1 && <ConnectWallet onConnect={onConnect} />}
           {step === 2 && (
             <>
               <h2>Create your protected wallet</h2>
-              <p>A wallet on Solana, owned by your Phantom wallet. You move in only what your agents should be able to use.</p>
+              <p>A wallet on Solana, owned by your {wn()} wallet. You move in only what your agents should be able to use.</p>
               <div className="owned">
                 <Identicon address={idHex(owner!.toBase58())} size={34} />
                 <span className="owned-t">
                   <b title={owner!.toBase58()}>{shortSol(owner!.toBase58())}</b>
-                  <span>Phantom · Solana Devnet</span>
+                  <span>{wn()} · Solana Devnet</span>
                 </span>
                 <button type="button" className="linkish" disabled={!!busy} onClick={onDisconnect}>
                   Disconnect
@@ -773,8 +837,8 @@ function Start({ owner, busy, gasNote, onConnect, onCreate, onDisconnect }: {
                 <div><span className="lbl">Later</span><b>AI agents</b><span>Act only inside your rules.</span></div>
                 <b className="flow-tok" aria-hidden="true" />
               </div>
-              <Btn kind="ink" size="lg" full arrow="→" busy={busy ? "Confirm in Phantom" : null} onClick={onCreate}>Create protected wallet</Btn>
-              <p className="muted onb-fine">One signature with Phantom on Solana Devnet. {gasNote}</p>
+              <Btn kind="ink" size="lg" full arrow="→" busy={busy ? `Confirm in ${wn()}` : null} onClick={onCreate}>Create protected wallet</Btn>
+              <p className="muted onb-fine">One signature with {wn()} on Solana Devnet. {gasNote}</p>
             </>
           )}
         </div>
@@ -783,36 +847,45 @@ function Start({ owner, busy, gasNote, onConnect, onCreate, onDisconnect }: {
   );
 }
 
-function ConnectPhantom({ onConnect }: { onConnect: () => Promise<void> }) {
-  const [state, setState] = useState<"idle" | "wait" | "err">("idle");
+function ConnectWallet({ onConnect }: { onConnect: (app: WalletApp) => Promise<void> }) {
+  const [wait, setWait] = useState<WalletApp | null>(null);
+  const [bad, setBad] = useState<WalletApp | null>(null);
   const [err, setErr] = useState("");
-  const has = !!phantom();
-  const go = async () => {
-    setState("wait");
+  // log in with Phantom; Solflare is a second wallet to fund from (Settings), like Coinbase next to MetaMask on Base
+  const apps: WalletApp[] = ["phantom"];
+  const have = apps.filter(installed);
+  const go = async (a: WalletApp) => {
+    setWait(a);
+    setBad(null);
     setErr("");
     try {
-      await onConnect();
+      await onConnect(a);
     } catch (e: any) {
-      setState("err");
-      setErr(cancelled(e) ? "Closed in Phantom. Try again when you're ready." : e?.message ?? "Phantom didn't connect.");
+      setBad(a);
+      const n = WALLET_APPS[a].name;
+      setErr(cancelled(e) ? `Closed in ${n}. Try again when you're ready.` : e?.message ?? `${n} didn't connect.`);
+    } finally {
+      setWait(null);
     }
   };
   return (
     <>
       <h2>Connect your wallet</h2>
       <p>It becomes the master key: only it can change limits, approve payments or stop agents.</p>
-      {has ? (
+      {have.length ? (
         <ul className="wl" aria-label="Wallets in this browser">
-          <li>
-            <button type="button" className={`wl-i ${state === "wait" ? "is-account" : ""} ${state === "err" ? "is-bad" : ""}`} disabled={state === "wait"} aria-busy={state === "wait"} onClick={go}>
-              <span className="wl-ic"><Icon name="wallet" size={18} /></span>
-              <span className="wl-t">
-                <b>Phantom</b>
-                <span className="lbl">{state === "wait" ? "Confirm in Phantom" : state === "err" ? "Didn't connect" : "Installed"}</span>
-              </span>
-              <span className="wl-r">{state === "wait" ? <Px /> : <Icon name="chevron" size={16} />}</span>
-            </button>
-          </li>
+          {have.map((a) => (
+            <li key={a}>
+              <button type="button" className={`wl-i ${wait === a ? "is-account" : ""} ${bad === a ? "is-bad" : ""}`} disabled={!!wait} aria-busy={wait === a} onClick={() => go(a)}>
+                <span className="wl-ic"><Icon name="wallet" size={18} /></span>
+                <span className="wl-t">
+                  <b>{WALLET_APPS[a].name}</b>
+                  <span className="lbl">{wait === a ? `Confirm in ${WALLET_APPS[a].name}` : bad === a ? "Didn't connect" : "Installed"}</span>
+                </span>
+                <span className="wl-r">{wait === a ? <Px /> : <Icon name="chevron" size={16} />}</span>
+              </button>
+            </li>
+          ))}
         </ul>
       ) : (
         <div className="wl-none">
@@ -820,14 +893,25 @@ function ConnectPhantom({ onConnect }: { onConnect: () => Promise<void> }) {
           <b>Phantom isn't in this browser</b>
           <p>Install Phantom, then come back to this page. Your wallet stays yours: Killswitch only asks it to sign.</p>
           <div className="wl-get">
-            <a href="https://phantom.com/download" target="_blank" rel="noopener">
-              Get Phantom <Icon name="external" size={13} />
-            </a>
+            {apps.map((a) => (
+              <a key={a} href={WALLET_APPS[a].url} target="_blank" rel="noopener">
+                Get {WALLET_APPS[a].name} <Icon name="external" size={13} />
+              </a>
+            ))}
           </div>
           <button type="button" className="wl-again" onClick={() => location.reload()}>
             I've installed it: look again
           </button>
         </div>
+      )}
+      {have.length > 0 && have.length < apps.length && (
+        <p className="muted wl-note">
+          Also works with{" "}
+          {apps.filter((a) => !installed(a)).map((a) => (
+            <a key={a} href={WALLET_APPS[a].url} target="_blank" rel="noopener">{WALLET_APPS[a].name}</a>
+          ))}
+          .
+        </p>
       )}
       {err && (
         <p className="wl-err" role="alert">

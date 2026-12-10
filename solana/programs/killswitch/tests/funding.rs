@@ -130,6 +130,36 @@ fn only_the_owner_turns_it_on_and_the_approve_caps_it() {
 }
 
 #[test]
+fn funding_from_a_second_wallet_needs_that_wallets_own_approval() {
+    // the owner logs in with one wallet (Phantom) and funds from another of theirs (Solflare), like Coinbase next to
+    // MetaMask on Base: both sign, the second wallet approving its own account
+    let mut w = setup();
+    let owner = w.owner.insecure_clone();
+    let guardian = w.guardian.insecure_clone();
+    let second = Keypair::new();
+    w.svm.airdrop(&second.pubkey(), 1_000_000_000).unwrap();
+    let second_ata = CreateAssociatedTokenAccount::new(&mut w.svm, &owner, &w.mint).owner(&second.pubkey()).send().unwrap();
+    MintTo::new(&mut w.svm, &owner, &w.mint, &second_ata, 300 * USDC).send().unwrap();
+    let set = |w: &W| Instruction::new_with_bytes(killswitch::id(), &ix::SetFunding { max_per_period: 50 * USDC, period: DAY }.data(),
+        acc::SetFunding { owner: owner.pubkey(), wallet: w.wallet, mint: w.mint, source: second_ata, funding: w.funding, system_program: anchor_lang::system_program::ID }.to_account_metas(None));
+    // the owner alone can point at it, but without the second wallet's approve nothing can be pulled
+    let i = set(&w);
+    send(&mut w.svm, &[i], &owner, &[&owner]).unwrap();
+    let pull = |w: &W, amount: u64| Instruction::new_with_bytes(killswitch::id(), &ix::Fund { amount }.data(),
+        acc::Fund { guardian: guardian.pubkey(), wallet: w.wallet, funding: w.funding, vault: w.vault, mint: w.mint, source: second_ata, to: w.vault_ata, token_program: TOKEN_ID }.to_account_metas(None));
+    let i = pull(&w, 10 * USDC);
+    assert!(send(&mut w.svm, &[i], &guardian, &[&guardian]).is_err(), "no approve from the second wallet: nothing moves");
+    // the second wallet approves its own account (one transaction, both wallets sign)
+    let approve = spl_token::instruction::approve(&TOKEN_ID, &second_ata, &w.vault, &second.pubkey(), &[], 100 * USDC).unwrap();
+    let i = set(&w);
+    send(&mut w.svm, &[approve, i], &owner, &[&owner, &second]).unwrap();
+    let i = pull(&w, 30 * USDC);
+    send(&mut w.svm, &[i], &guardian, &[&guardian]).unwrap();
+    assert_eq!((bal(&w.svm, &second_ata), bal(&w.svm, &w.vault_ata)), (270 * USDC, 30 * USDC));
+    assert_eq!(bal(&w.svm, &w.owner_ata), 500 * USDC, "the login wallet's own money is untouched");
+}
+
+#[test]
 fn the_owner_stops_it_any_time() {
     let mut w = setup();
     let owner = w.owner.insecure_clone();

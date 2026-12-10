@@ -18,7 +18,7 @@ export type SolAgent = {
   paused: boolean; exists: boolean; killed: boolean; expired: boolean; active: boolean; limits: SolLimit[];
 };
 export type SolFunding = {
-  symbol: string; mint: string; decimals: number; source: string; maxPerPeriod: string; period: number; usedThisPeriod: string; resetsAt: number;
+  symbol: string; mint: string; decimals: number; source: string; sourceOwner: string | null; maxPerPeriod: string; period: number; usedThisPeriod: string; resetsAt: number;
   approved: string; sourceBalance: string; available: string;
 };
 export type SolWallet = { address: string; owner: string; guardian: string; epoch: string; vault: string; balances: Record<string, string>; agents: SolAgent[]; funding?: SolFunding[] };
@@ -66,10 +66,10 @@ export type SolApp = {
   setTheme: (t: Theme) => void; guardianPaused: (a: SolAgent) => boolean;
   grantForApp: (req: ConnectReq, f: GrantForm) => Promise<void>; declineApp: (req: ConnectReq) => Promise<void>;
   signText: (text: string) => Promise<string>;
-  /** Fund from the owner's own Phantom: a daily limit and Phantom's approval (total); or remove it. */
-  setFunding: (symbol: string, daily: string, total: string) => Promise<boolean>;
+  /** Fund from the owner's own wallet (Phantom, Solflare): a daily limit and the wallet's approval (total); or remove it. */
+  setFunding: (symbol: string, daily: string, total: string, from?: "login" | "solflare") => Promise<boolean>;
   removeFunding: (symbol: string) => Promise<boolean>;
-  /** Build instructions, sign in Phantom, send through the relay (the owner pays the fee). */
+  /** Build instructions, sign in the owner's wallet, send through the relay (the owner pays the fee). */
   run: (label: string, ixs: () => Promise<import("@solana/web3.js").TransactionInstruction[]>, done: string, title?: string) => Promise<boolean>;
 };
 

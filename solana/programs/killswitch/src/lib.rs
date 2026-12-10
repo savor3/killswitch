@@ -149,10 +149,10 @@ pub mod killswitch {
         )
     }
 
-    /// Fund from the owner's own wallet (Phantom, Solflare…): the owner lets this wallet top itself up from one of
-    /// their own token accounts, at most `max_per_period` every `period` seconds. The owner also approves the wallet's
-    /// vault as that account's delegate (an SPL `approve`, in the same transaction); the money stays in the owner's
-    /// account until a payment needs it.
+    /// Fund from the owner's own wallet (Phantom, Solflare…): the owner lets this wallet top itself up from a token
+    /// account, at most `max_per_period` every `period` seconds: their own, or one in another wallet of theirs. That
+    /// account's holder approves the wallet's vault as its delegate (an SPL `approve`, in the same transaction); the
+    /// money stays there until a payment needs it.
     pub fn set_funding(ctx: Context<SetFunding>, max_per_period: u64, period: i64) -> Result<()> {
         require!(period > 0, KsError::BadPeriod);
         let f = &mut ctx.accounts.funding;
@@ -587,8 +587,10 @@ pub struct SetFunding<'info> {
     #[account(has_one = owner @ KsError::NotOwner)]
     pub wallet: Account<'info, Wallet>,
     pub mint: InterfaceAccount<'info, Mint>,
-    /// the owner's own account for this token
-    #[account(token::mint = mint, token::authority = owner)]
+    /// the account the money comes from: the owner's own, or another wallet of theirs (e.g. Solflare while Phantom is
+    /// the owner, like Coinbase next to MetaMask on Base). Nothing can be pulled unless that account's own holder
+    /// approved this wallet's vault on it (the token program checks the approve on every pull).
+    #[account(token::mint = mint)]
     pub source: InterfaceAccount<'info, TokenAccount>,
     #[account(init_if_needed, payer = owner, space = 8 + FundingSource::INIT_SPACE, seeds = [FUNDING_SEED, wallet.key().as_ref(), mint.key().as_ref()], bump)]
     pub funding: Account<'info, FundingSource>,

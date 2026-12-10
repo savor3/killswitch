@@ -183,6 +183,8 @@ export type Funding = {
   mint: PublicKey; source: PublicKey; maxPerPeriod: bigint; period: number; usedThisPeriod: bigint; resetsAt: number;
   /** what the owner's account still lets the vault take (the approve), and holds */
   approved: bigint; sourceBalance: bigint;
+  /** whose account it is: the owner's login wallet, or another wallet of theirs (e.g. Solflare) */
+  sourceOwner: PublicKey | null;
   /** what a payment could pull right now: the least of what's left today, the approve, and the balance */
   available: bigint;
 };
@@ -203,6 +205,7 @@ export async function readFunding(wallet: PublicKey, mint: PublicKey): Promise<F
   return {
     mint, source: f.source, maxPerPeriod: max, period: f.period.toNumber(), usedThisPeriod: used,
     resetsAt: fresh ? now + f.period.toNumber() : f.windowStart.toNumber() + f.period.toNumber(), approved, sourceBalance, available,
+    sourceOwner: src?.owner ?? null,
   };
 }
 

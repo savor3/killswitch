@@ -63,7 +63,7 @@ export function mountSolana(app: Hono) {
     // funding from the owner's own wallet, per token (only those set)
     const funding = (await Promise.all(Object.values(sol.solDep.tokens).map(async (t) => {
       const f = await sol.readFunding(w.address, new PublicKey(t.mint));
-      return f && { symbol: t.symbol, mint: t.mint, decimals: t.decimals, source: f.source.toBase58(), maxPerPeriod: f.maxPerPeriod.toString(), period: f.period,
+      return f && { symbol: t.symbol, mint: t.mint, decimals: t.decimals, source: f.source.toBase58(), sourceOwner: f.sourceOwner?.toBase58() ?? null, maxPerPeriod: f.maxPerPeriod.toString(), period: f.period,
         usedThisPeriod: f.usedThisPeriod.toString(), resetsAt: f.resetsAt, approved: f.approved.toString(), sourceBalance: f.sourceBalance.toString(), available: f.available.toString() };
     }))).filter(Boolean);
     return send(c, {

@@ -507,14 +507,15 @@ function Layer({ n, title, text }: { n: number; title: string; text: string }) {
   );
 }
 
-/** Fund from your own wallet (Phantom): the money stays in Phantom; when an agent's payment needs more than the
+/** Fund from your own wallet (Phantom, Solflare): the money stays there; when an agent's payment needs more than the
  *  protected wallet holds, the guardian pulls just the shortfall, never more than the daily limit set here and never
- *  more than Phantom's approval. Remove it any time. */
+ *  more than the wallet's approval. Remove it any time. */
 function FundFromWallet({ app }: { app: SolApp }) {
   const list = app.info.funding ?? [];
   const tokens = Object.values(app.cfg.tokens).filter((t) => t.symbol === "USDC" || t.symbol === "cUSDC");
   const [form, setForm] = useState(false);
   const [sym, setSym] = useState(tokens[0]?.symbol ?? "USDC");
+  const [from, setFrom] = useState<"login" | "solflare">("login");
   const [daily, setDaily] = useState("50");
   const [total, setTotal] = useState("500");
   const t = tokens.find((x) => x.symbol === sym) ?? tokens[0];
@@ -522,14 +523,14 @@ function FundFromWallet({ app }: { app: SolApp }) {
   return (
     <Set
       title="Fund from your own wallet"
-      text="Keep your money in Phantom. When an agent pays and the protected wallet doesn't have enough, Killswitch pulls just what's needed from your Phantom, up to a daily limit you set here. Each agent's own caps still apply. Remove it any time."
+      text="Keep your money in your own wallet (Phantom or Solflare). When an agent pays and the protected wallet doesn't have enough, Killswitch pulls just what's needed from your wallet, up to a daily limit you set here. Each agent's own caps still apply. Remove it any time."
     >
       {list.length > 0 && (
         <div className="group kvs">
           {list.map((f) => (
-            <Kv key={f.mint} k={`${f.symbol} from your Phantom`}>
+            <Kv key={f.mint} k={`${f.symbol} from ${!f.sourceOwner || f.sourceOwner === app.owner.toBase58() ? "your login wallet" : `your Solflare (${shortSol(f.sourceOwner)})`}`}>
               <p>
-                up to {fmtU(f.maxPerPeriod, f.decimals)} {f.symbol} a day · used today {fmtU(f.usedThisPeriod, f.decimals)} · approved left {fmtU(f.approved, f.decimals)} · in your Phantom {fmtU(f.sourceBalance, f.decimals)}
+                up to {fmtU(f.maxPerPeriod, f.decimals)} {f.symbol} a day · used today {fmtU(f.usedThisPeriod, f.decimals)} · approved left {fmtU(f.approved, f.decimals)} · in your wallet {fmtU(f.sourceBalance, f.decimals)}
               </p>
               <Btn kind="ghost" size="sm" disabled={!!app.busy} onClick={() => app.removeFunding(f.symbol)}>Remove</Btn>
             </Kv>
@@ -538,26 +539,30 @@ function FundFromWallet({ app }: { app: SolApp }) {
       )}
       {form && t ? (
         <div className="group kvs">
+          <Kv k="From">
+            <Seg label="From" value={from} onChange={setFrom} options={[{ id: "login", label: "Your login wallet" }, { id: "solflare", label: "Solflare" }]} />
+            {from === "solflare" && <p className="fine">A second wallet of yours, like Coinbase next to MetaMask on Base. Solflare signs first (approving its own account), then your login wallet confirms. Set Solflare to Devnet.</p>}
+          </Kv>
           <Kv k="Token">
             <Seg label="Token" value={sym} onChange={setSym} options={tokens.map((x) => ({ id: x.symbol, label: x.symbol }))} />
           </Kv>
           <Kv k="Most per day">
             <input type="text" inputMode="decimal" value={daily} onChange={(e) => setDaily(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Most per day" /> {sym}
           </Kv>
-          <Kv k="Total Phantom approves">
+          <Kv k="Total your wallet approves">
             <input type="text" inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Total approved" /> {sym}
-            <p className="fine">The most that can ever be taken from your Phantom for this, across all days. Approve more again later if it runs out.</p>
+            <p className="fine">The most that can ever be taken from your wallet for this, across all days. Approve more again later if it runs out.</p>
           </Kv>
           <div className="acts">
-            <Btn kind="ink" size="sm" disabled={!!app.busy || !(Number(daily) > 0) || !(Number(total) > 0)} onClick={async () => { if (await app.setFunding(sym, daily, total)) setForm(false); }}>
-              Approve in Phantom
+            <Btn kind="ink" size="sm" disabled={!!app.busy || !(Number(daily) > 0) || !(Number(total) > 0)} onClick={async () => { if (await app.setFunding(sym, daily, total, from)) setForm(false); }}>
+              {from === "solflare" ? "Approve in Solflare" : "Approve in your wallet"}
             </Btn>
             <Btn kind="ghost" size="sm" onClick={() => setForm(false)}>Cancel</Btn>
           </div>
         </div>
       ) : (
         <div className="acts">
-          <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={() => setForm(true)}>{list.length ? "Change or add" : "Fund from Phantom"}</Btn>
+          <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={() => setForm(true)}>{list.length ? "Change or add" : "Fund from your wallet"}</Btn>
         </div>
       )}
     </Set>
@@ -577,10 +582,10 @@ export function SettingsPage({ app }: { app: SolApp }) {
       <div className="page-h">
         <h1>Settings</h1>
       </div>
-      <Set title="Wallets" text="The protected wallet holds what your agents may use. Your Phantom wallet is the master key.">
+      <Set title="Wallets" text="The protected wallet holds what your agents may use. Your own wallet (Phantom or Solflare) is the master key.">
         <div className="group kvs">
           <Kv k="Protected wallet" mono={info.address} />
-          <Kv k="Owner · your Phantom wallet" mono={owner.toBase58()} />
+          <Kv k="Owner · your wallet" mono={owner.toBase58()} />
           <Kv k="Network">
             <p>Solana Devnet (test money)</p>
           </Kv>
@@ -663,7 +668,7 @@ function Connections({ app }: { app: SolApp }) {
       toasts.show({ tone: "ok", title: "Disconnected", text: `${x.client} can no longer use your wallet. Its agent key is destroyed.` });
       load();
     } catch (e: any) {
-      toasts.show({ tone: /reject|cancel/i.test(String(e?.message)) ? "off" : "bad", title: "Not disconnected", text: /reject|cancel/i.test(String(e?.message)) ? "You closed it in Phantom." : e.message });
+      toasts.show({ tone: /reject|cancel/i.test(String(e?.message)) ? "off" : "bad", title: "Not disconnected", text: /reject|cancel/i.test(String(e?.message)) ? "You closed it in your wallet." : e.message });
     } finally {
       setBusy("");
     }
@@ -915,8 +920,8 @@ function NewAgent({ app, open, onClose, forApp: forAppNow = null }: { app: SolAp
           </div>
           <p className="fine">
             {forApp
-              ? <>You sign twice with Phantom on Solana Devnet: once to create the agent, once to let {forApp.client} use it.</>
-              : <>You sign once with Phantom on Solana Devnet.</>}
+              ? <>You sign twice with your wallet on Solana Devnet: once to create the agent, once to let {forApp.client} use it.</>
+              : <>You sign once with your wallet on Solana Devnet.</>}
           </p>
         </>
       )}
@@ -1033,8 +1038,8 @@ function Connect({ app, open, c: cNow, onClose }: { app: SolApp; open: boolean; 
       ].join("\n"),
   };
   const help: Record<Tab, string> = {
-    claudeai: "claude.ai → Settings → Connectors → Add custom connector, paste this link and keep “Sign in now” and “Register automatically”. You approve it in this app with Phantom, and claude.ai gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid Claude plan.",
-    chatgpt: "ChatGPT → Settings → Connectors (developer mode) → add this link. You approve it in this app with Phantom, and ChatGPT gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid ChatGPT plan.",
+    claudeai: "claude.ai → Settings → Connectors → Add custom connector, paste this link and keep “Sign in now” and “Register automatically”. You approve it in this app with your wallet, and claude.ai gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid Claude plan.",
+    chatgpt: "ChatGPT → Settings → Connectors (developer mode) → add this link. You approve it in this app with your wallet, and ChatGPT gets its own agent with the limits you choose then, so this agent's key isn't used. Custom connectors may need a paid ChatGPT plan.",
     code: "One line: paste it in your terminal. It adds this agent under its own name and opens Claude on your wallet's status.",
     desktop: "Paste into Claude Desktop → Settings → Developer → Edit config, save, then quit and reopen Claude. Ask: “check my wallet”.",
     cursor: "Paste the JSON into ~/.cursor/mcp.json, then ask: “check my wallet”.",
@@ -1293,7 +1298,7 @@ function Withdraw({ app, open, onClose }: { app: SolApp; open: boolean; onClose:
     <Dialog open={open} onClose={busy ? undefined : onClose} label="Withdraw">
       <Head s="ok" label="Withdraw" title="Move funds back to your wallet">
         <p>
-          Straight from the protected wallet to your Phantom, <span className="mono">{shortSol(app.owner.toBase58())}</span>. Agents can't do this. Only you can.
+          Straight from the protected wallet to your own wallet, <span className="mono">{shortSol(app.owner.toBase58())}</span>. Agents can't do this. Only you can.
         </p>
       </Head>
       {have <= 0 ? (

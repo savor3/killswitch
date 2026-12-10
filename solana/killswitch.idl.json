@@ -823,10 +823,10 @@
     {
       "name": "set_funding",
       "docs": [
-        "Fund from the owner's own wallet (Phantom, Solflare…): the owner lets this wallet top itself up from one of",
-        "their own token accounts, at most `max_per_period` every `period` seconds. The owner also approves the wallet's",
-        "vault as that account's delegate (an SPL `approve`, in the same transaction); the money stays in the owner's",
-        "account until a payment needs it."
+        "Fund from the owner's own wallet (Phantom, Solflare…): the owner lets this wallet top itself up from a token",
+        "account, at most `max_per_period` every `period` seconds: their own, or one in another wallet of theirs. That",
+        "account's holder approves the wallet's vault as its delegate (an SPL `approve`, in the same transaction); the",
+        "money stays there until a payment needs it."
       ],
       "discriminator": [
         39,
@@ -856,7 +856,9 @@
         {
           "name": "source",
           "docs": [
-            "the owner's own account for this token"
+            "the account the money comes from: the owner's own, or another wallet of theirs (e.g. Solflare while Phantom is",
+            "the owner, like Coinbase next to MetaMask on Base). Nothing can be pulled unless that account's own holder",
+            "approved this wallet's vault on it (the token program checks the approve on every pull)."
           ]
         },
         {

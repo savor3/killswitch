@@ -1,5 +1,5 @@
 // Staking and guardian bonds ($KILL) on Solana, the same page as on Base (../staking.tsx): stake and earn, leave after
-// the delay; bond as a guardian, leave after the delay. Phantom signs; the relay reads the state and sends the
+// the delay; bond as a guardian, leave after the delay. The owner's wallet (Phantom, Solflare) signs; the relay reads the state and sends the
 // transactions. Testnet (devnet) for now, on the placeholder rules until the team decides them.
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { AnchorProvider, BN, Program } from "@anchor-lang/core";
@@ -70,7 +70,7 @@ export function SolStakingPage({ app }: { app: SolApp }) {
   const guardianPda = pda(Buffer.from("guardian"), registry.toBuffer(), me.toBuffer());
   const m = program.methods as any;
   const common = { mint, tokenProgram: TOKEN_PROGRAM_ID };
-  // paying out to the person's own KILL account: made first if it doesn't exist yet (Phantom pays its rent)
+  // paying out to the person's own KILL account: made first if it doesn't exist yet (the owner's wallet pays its rent)
   const ensureMine = () => createAssociatedTokenAccountIdempotentInstruction(me, mine, me, mint);
   const run = async (label: string, ixs: () => Promise<TransactionInstruction[]>, done: string) => {
     const ok = await app.run(label, ixs, done);
@@ -87,13 +87,13 @@ export function SolStakingPage({ app }: { app: SolApp }) {
     ], `${stakeAmt} KILL staked. Rewards start now.`);
   };
   const moveAccounts = { owner: me, pool, stake: stakePda, vault: new PublicKey(s.poolVault), to: mine, ...common };
-  const claim = () => run("Claiming rewards", async () => [ensureMine(), await m.claim().accounts(moveAccounts).instruction()], "Rewards sent to your Phantom wallet.");
+  const claim = () => run("Claiming rewards", async () => [ensureMine(), await m.claim().accounts(moveAccounts).instruction()], "Rewards sent to your wallet.");
   const requestUnstake = () => {
     const amt = toRaw(unstakeAmt || "0", D);
     if (amt <= 0n || amt > staked) return;
     return run(`Unstaking ${unstakeAmt} KILL`, async () => [await m.requestUnstake(new BN(amt.toString())).accounts({ owner: me, pool, stake: stakePda }).instruction()], `Unstake requested. Withdraw after ${dur(s.unstakeDelay)}.`);
   };
-  const withdraw = () => run("Withdrawing unstaked KILL", async () => [ensureMine(), await m.withdraw().accounts(moveAccounts).instruction()], "Your KILL is back in your Phantom wallet.");
+  const withdraw = () => run("Withdrawing unstaked KILL", async () => [ensureMine(), await m.withdraw().accounts(moveAccounts).instruction()], "Your KILL is back in your wallet.");
   const doBond = () => {
     const need = bondAmount > bond ? bondAmount - bond : 0n;
     if (need === 0n || need > wallet) return;
@@ -104,7 +104,7 @@ export function SolStakingPage({ app }: { app: SolApp }) {
   const exit = () => run("Asking to leave as a guardian", async () => [await m.requestExit().accounts({ signer: me, registry, guardian: guardianPda }).instruction()], `You're no longer active. Withdraw your bond after ${dur(s.withdrawDelay)}.`);
   const withdrawBond = () => run("Withdrawing your bond", async () => [
     ensureMine(), await m.withdrawBond().accounts({ signer: me, registry, guardian: guardianPda, vault: new PublicKey(s.bondVault), to: mine, ...common }).instruction(),
-  ], "Your bond is back in your Phantom wallet.");
+  ], "Your bond is back in your wallet.");
 
   const perDay = s.periodFinish > now ? BigInt(s.rewardRate) * 86400n : 0n;
   const total = BigInt(s.totalStaked);
@@ -121,7 +121,7 @@ export function SolStakingPage({ app }: { app: SolApp }) {
 
       <Card title="Staking" text={`Lock $KILL, earn a share of the reward pool by how much you lock. Leaving: ask, wait ${dur(s.unstakeDelay)}, withdraw. Staking can't be slashed.`}>
         <div className="group kvs">
-          <Row k="In your Phantom">{K(wallet)}</Row>
+          <Row k="In your wallet">{K(wallet)}</Row>
           <Row k="Staked">{K(staked)}{total > 0n ? ` · ${yourShare}% of all staked` : ""}</Row>
           <Row k="Rewards earned">
             <b>{K(s.earned)}</b>
@@ -181,7 +181,7 @@ export function SolStakingPage({ app }: { app: SolApp }) {
           )}
           {bond > 0n && !s.exitReadyAt && <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={exit}>Leave as guardian</Btn>}
         </div>
-        {!s.openToAll && !s.approved && <p className="fine">On devnet, ask the Killswitch team to approve your Phantom address ({shortSol(me.toBase58())}) to try bonding.</p>}
+        {!s.openToAll && !s.approved && <p className="fine">On devnet, ask the Killswitch team to approve your wallet address ({shortSol(me.toBase58())}) to try bonding.</p>}
       </Card>
     </Page>
   );
