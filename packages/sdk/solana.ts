@@ -108,6 +108,12 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
     return out;
   }
 
+  /** More the wallet can top itself up with from the owner's own wallet (Phantom…), right now, per token (whole units). */
+  async function funding(): Promise<{ symbol: string; available: string }[]> {
+    const w = await api<any>(`/v1/sol/wallets/${wallet.toBase58()}`);
+    return (w.funding ?? []).filter((f: any) => BigInt(f.available) > 0n).map((f: any) => ({ symbol: f.symbol, available: (Number(f.available) / 10 ** f.decimals).toString() }));
+  }
+
   /** Pay `amount` (whole tokens, e.g. "12.5") of `symbol` to a person's Solana address. `intent` is the real reason. */
   async function transfer(symbol: string, to: string, amount: string, intent: string): Promise<SolanaOpResult> {
     const t = tokenOf(await config(), symbol);
@@ -276,7 +282,7 @@ export function createKillswitchSolanaAgent(opts: SolanaAgentOptions) {
     return api<any>(`/v1/sol/ops/${id}`);
   }
 
-  return { address: key.publicKey.toBase58(), status, balances, transfer, quote, swap, payX402, sweepX402, waitForDecision };
+  return { address: key.publicKey.toBase58(), status, balances, funding, transfer, quote, swap, payX402, sweepX402, waitForDecision };
 }
 
 export type KillswitchSolanaAgent = ReturnType<typeof createKillswitchSolanaAgent>;

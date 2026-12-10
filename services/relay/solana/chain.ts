@@ -143,9 +143,11 @@ export function programError(logs: string[] | null | undefined, fallback = "tran
   return { name, human: e?.msg ?? name };
 }
 
-export async function simulate(r: TransferRequest, cosign: boolean): Promise<{ ok: true } | { ok: false; name: string; human: string }> {
+/** `fund`: the payment needs a top-up from the owner's own account first: simulated together, as it will run. */
+export async function simulate(r: TransferRequest, cosign: boolean, fund?: { source: PublicKey; amount: bigint }): Promise<{ ok: true } | { ok: false; name: string; human: string }> {
   const tx = await buildTransfer(r, cosign);
-  const res = await conn.simulateTransaction(tx, cosign ? [relayer, guardian] : [relayer]);
+  if (fund) tx.instructions.unshift(await fundIx(r.wallet, r.mint, fund.source, fund.amount));
+  const res = await conn.simulateTransaction(tx, cosign || fund ? [relayer, guardian] : [relayer]);
   if (!res.value.err) return { ok: true };
   return { ok: false, ...programError(res.value.logs, JSON.stringify(res.value.err)) };
 }
@@ -173,6 +175,55 @@ export function submitTransfer(r: TransferRequest, cosign: boolean): Promise<str
 /** The guardian stops an agent on-chain (the relayer pays the fee). */
 export function guardianPause(wallet: PublicKey, agent: PublicKey): Promise<string> {
   return serial(() => program.methods.pause().accounts({ signer: guardian.publicKey, wallet, agent } as any).signers([guardian]).rpc());
+}
+
+// ------------------------------------------------------------------ funding from the owner's own wallet
+/** The owner lets this wallet top itself up from their own token account (Phantom, Solflare…): how, and how much now. */
+export type Funding = {
+  mint: PublicKey; source: PublicKey; maxPerPeriod: bigint; period: number; usedThisPeriod: bigint; resetsAt: number;
+  /** what the owner's account still lets the vault take (the approve), and holds */
+  approved: bigint; sourceBalance: bigint;
+  /** what a payment could pull right now: the least of what's left today, the approve, and the balance */
+  available: bigint;
+};
+export const fundingPda = (wallet: PublicKey, mint: PublicKey) => PublicKey.findProgramAddressSync([Buffer.from("funding"), wallet.toBuffer(), mint.toBuffer()], program.programId)[0];
+
+export async function readFunding(wallet: PublicKey, mint: PublicKey): Promise<Funding | null> {
+  const f = await accounts.fundingSource?.fetchNullable(fundingPda(wallet, mint)).catch(() => null);
+  if (!f) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const fresh = now >= f.windowStart.toNumber() + f.period.toNumber();
+  const used = fresh ? 0n : BigInt(f.used.toString());
+  const max = BigInt(f.maxPerPeriod.toString());
+  const src = await getAccount(conn, f.source).catch(() => null);
+  const approved = src && src.delegate?.equals(vaultPda(wallet)) ? src.delegatedAmount : 0n;
+  const sourceBalance = src?.amount ?? 0n;
+  const left = max > used ? max - used : 0n;
+  const available = [left, approved, sourceBalance].reduce((a, b) => (a < b ? a : b));
+  return {
+    mint, source: f.source, maxPerPeriod: max, period: f.period.toNumber(), usedThisPeriod: used,
+    resetsAt: fresh ? now + f.period.toNumber() : f.windowStart.toNumber() + f.period.toNumber(), approved, sourceBalance, available,
+  };
+}
+
+const fundIx = (wallet: PublicKey, mint: PublicKey, source: PublicKey, amount: bigint) =>
+  program.methods.fund(new BN(amount.toString()))
+    .accounts({ guardian: guardian.publicKey, wallet, funding: fundingPda(wallet, mint), vault: vaultPda(wallet), mint, source, to: vaultAta(wallet, mint), tokenProgram: TOKEN_PROGRAM_ID } as any)
+    .instruction();
+
+/** The guardian pulls `amount` from the owner's account into the wallet (the relayer pays the fee). */
+export function submitFund(wallet: PublicKey, mint: PublicKey, source: PublicKey, amount: bigint): Promise<string> {
+  return serial(async () => {
+    const ix = await fundIx(wallet, mint, source, amount);
+    const tx = new Transaction().add(createAssociatedTokenAccountIdempotentInstruction(relayer.publicKey, vaultAta(wallet, mint), vaultPda(wallet), mint), ix);
+    tx.feePayer = relayer.publicKey;
+    try {
+      return await sendAndConfirmTransaction(conn, tx, [relayer, guardian], { commitment: "confirmed" });
+    } catch (e: any) {
+      const pe = programError(e?.logs ?? e?.transactionLogs, String(e?.message ?? e).split("\n")[0]);
+      throw Object.assign(new Error(pe.human), { code: pe.name });
+    }
+  });
 }
 
 /** A person's token account for a mint (their associated token account): created by the relayer if it doesn't exist

@@ -75,14 +75,16 @@ export function solanaWalletActions(agent: KillswitchSolanaAgent, opts: { fetch?
   return {
     status: () =>
       safe(async () => {
-        const [s, b] = await Promise.all([agent.status(), agent.balances()]);
+        const [s, b, f] = await Promise.all([agent.status(), agent.balances(), agent.funding().catch(() => [])]);
         return JSON.stringify(
           {
             network: "Solana", agent: s.label, kind: s.kind,
             may: s.kind === "trader" ? "swap (both ways), not send" : s.kind === "autobuy" ? `only buy ${s.swap?.buy?.join(", ") ?? "SOL"}, never sell or send` : "send payments and pay x402 APIs, not swap",
             active: s.active, paused: s.paused, killed: s.killed, expires: new Date(s.validUntil * 1000).toISOString(),
             caps: (s.limits ?? []).map((l: any) => `${l.text} used this period (guardian co-signs single amounts above ${Number(l.cosignAbove) / 10 ** l.decimals} ${l.symbol})`),
-            balances: b, networkFees: "Paid by the Killswitch relayer: the agent never needs SOL.",
+            balances: b,
+            ...(f.length ? { alsoAvailable: f.map((x) => `${x.available} ${x.symbol} more from the owner's own wallet (pulled automatically when a payment needs it)`) } : {}),
+            networkFees: "Paid by the Killswitch relayer: the agent never needs SOL.",
           },
           null,
           2,

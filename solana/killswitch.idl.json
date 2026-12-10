@@ -387,6 +387,117 @@
       ]
     },
     {
+      "name": "fund",
+      "docs": [
+        "Top the wallet up from the owner's own account: only the guardian (when an agent's payment needs it), only",
+        "into this wallet's vault, only up to the limit the owner set for the period, and only as far as the owner's",
+        "approve still allows (the token program checks that). The agent's own caps apply when the money goes out."
+      ],
+      "discriminator": [
+        218,
+        188,
+        111,
+        221,
+        152,
+        113,
+        174,
+        7
+      ],
+      "accounts": [
+        {
+          "name": "guardian",
+          "docs": [
+            "the wallet's guardian (checked in the instruction)"
+          ],
+          "signer": true
+        },
+        {
+          "name": "wallet",
+          "relations": [
+            "funding"
+          ]
+        },
+        {
+          "name": "funding",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  117,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "vault",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  97,
+                  117,
+                  108,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              }
+            ]
+          }
+        },
+        {
+          "name": "mint",
+          "relations": [
+            "funding"
+          ]
+        },
+        {
+          "name": "source",
+          "writable": true,
+          "relations": [
+            "funding"
+          ]
+        },
+        {
+          "name": "to",
+          "docs": [
+            "into this wallet only"
+          ],
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "grant",
       "docs": [
         "Give (or re-give) an agent its permission: its key, expiry and caps. Owner only. A re-grant keeps the nonce",
@@ -612,6 +723,68 @@
       "args": []
     },
     {
+      "name": "remove_funding",
+      "docs": [
+        "Stop funding from the owner's account (the owner also revokes the approve, in the same transaction)."
+      ],
+      "discriminator": [
+        109,
+        141,
+        121,
+        194,
+        146,
+        234,
+        20,
+        47
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "wallet"
+          ]
+        },
+        {
+          "name": "wallet",
+          "relations": [
+            "funding"
+          ]
+        },
+        {
+          "name": "funding",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  117,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "funding.mint",
+                "account": "FundingSource"
+              }
+            ]
+          }
+        }
+      ],
+      "args": []
+    },
+    {
       "name": "revoke",
       "docs": [
         "Remove an agent's permission. Owner only."
@@ -646,6 +819,89 @@
         }
       ],
       "args": []
+    },
+    {
+      "name": "set_funding",
+      "docs": [
+        "Fund from the owner's own wallet (Phantom, Solflare…): the owner lets this wallet top itself up from one of",
+        "their own token accounts, at most `max_per_period` every `period` seconds. The owner also approves the wallet's",
+        "vault as that account's delegate (an SPL `approve`, in the same transaction); the money stays in the owner's",
+        "account until a payment needs it."
+      ],
+      "discriminator": [
+        39,
+        57,
+        115,
+        207,
+        198,
+        118,
+        168,
+        249
+      ],
+      "accounts": [
+        {
+          "name": "owner",
+          "writable": true,
+          "signer": true,
+          "relations": [
+            "wallet"
+          ]
+        },
+        {
+          "name": "wallet"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "source",
+          "docs": [
+            "the owner's own account for this token"
+          ]
+        },
+        {
+          "name": "funding",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  117,
+                  110,
+                  100,
+                  105,
+                  110,
+                  103
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "wallet"
+              },
+              {
+                "kind": "account",
+                "path": "mint"
+              }
+            ]
+          }
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "max_per_period",
+          "type": "u64"
+        },
+        {
+          "name": "period",
+          "type": "i64"
+        }
+      ]
     },
     {
       "name": "set_guardian",
@@ -811,6 +1067,19 @@
       ]
     },
     {
+      "name": "FundingSource",
+      "discriminator": [
+        3,
+        62,
+        169,
+        129,
+        240,
+        117,
+        183,
+        132
+      ]
+    },
+    {
       "name": "SwapRules",
       "discriminator": [
         84,
@@ -914,6 +1183,45 @@
         189,
         255,
         137
+      ]
+    },
+    {
+      "name": "Funded",
+      "discriminator": [
+        67,
+        84,
+        56,
+        88,
+        192,
+        12,
+        201,
+        177
+      ]
+    },
+    {
+      "name": "FundingRemoved",
+      "discriminator": [
+        164,
+        206,
+        66,
+        117,
+        33,
+        124,
+        15,
+        37
+      ]
+    },
+    {
+      "name": "FundingSet",
+      "discriminator": [
+        117,
+        69,
+        95,
+        254,
+        250,
+        44,
+        114,
+        118
       ]
     },
     {
@@ -1094,6 +1402,16 @@
       "code": 6024,
       "name": "SwapAgentCannotPay",
       "msg": "this agent may only swap (trading or auto-buy), not send payments"
+    },
+    {
+      "code": 6025,
+      "name": "NotGuardian",
+      "msg": "only the wallet's guardian can do this"
+    },
+    {
+      "code": 6026,
+      "name": "FundingLimit",
+      "msg": "over the funding limit the owner set for this period"
     }
   ],
   "types": [
@@ -1346,6 +1664,120 @@
                 32
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "Funded",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "used_this_period",
+            "type": "u64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FundingRemoved",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FundingSet",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "source",
+            "type": "pubkey"
+          },
+          {
+            "name": "max_per_period",
+            "type": "u64"
+          },
+          {
+            "name": "period",
+            "type": "i64"
+          }
+        ]
+      }
+    },
+    {
+      "name": "FundingSource",
+      "docs": [
+        "Funding from the owner's own token account (see set_funding)."
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "wallet",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "source",
+            "docs": [
+              "the owner's own token account, whose delegate is the wallet's vault"
+            ],
+            "type": "pubkey"
+          },
+          {
+            "name": "max_per_period",
+            "type": "u64"
+          },
+          {
+            "name": "period",
+            "type": "i64"
+          },
+          {
+            "name": "window_start",
+            "type": "i64"
+          },
+          {
+            "name": "used",
+            "type": "u64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }

@@ -13,6 +13,9 @@ const OP_TAG = Buffer.from("KILLSWITCH_OP_V1");
 
 export const walletPda = (owner: PublicKey, salt: Uint8Array) =>
   PublicKey.findProgramAddressSync([Buffer.from("wallet"), owner.toBuffer(), Buffer.from(salt)], KILLSWITCH_PROGRAM_ID)[0];
+/** Funding from the owner's own wallet for one token (set_funding). */
+export const fundingPda = (wallet: PublicKey, mint: PublicKey) =>
+  PublicKey.findProgramAddressSync([Buffer.from("funding"), wallet.toBuffer(), mint.toBuffer()], KILLSWITCH_PROGRAM_ID)[0];
 export const vaultPda = (wallet: PublicKey) =>
   PublicKey.findProgramAddressSync([Buffer.from("vault"), wallet.toBuffer()], KILLSWITCH_PROGRAM_ID)[0];
 export const agentPda = (wallet: PublicKey, agentId: Uint8Array) =>

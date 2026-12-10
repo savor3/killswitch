@@ -60,7 +60,14 @@ export function mountSolana(app: Hono) {
     const w = await sol.readWallet(key(c.req.param("wallet"), "wallet"));
     if (!w) throw new ClientError("not a Killswitch wallet on Solana");
     const agents = await sol.listAgents(w.address);
+    // funding from the owner's own wallet, per token (only those set)
+    const funding = (await Promise.all(Object.values(sol.solDep.tokens).map(async (t) => {
+      const f = await sol.readFunding(w.address, new PublicKey(t.mint));
+      return f && { symbol: t.symbol, mint: t.mint, decimals: t.decimals, source: f.source.toBase58(), maxPerPeriod: f.maxPerPeriod.toString(), period: f.period,
+        usedThisPeriod: f.usedThisPeriod.toString(), resetsAt: f.resetsAt, approved: f.approved.toString(), sourceBalance: f.sourceBalance.toString(), available: f.available.toString() };
+    }))).filter(Boolean);
     return send(c, {
+      funding,
       address: w.address.toBase58(), owner: w.owner.toBase58(), guardian: w.guardian.toBase58(), epoch: w.epoch.toString(),
       vault: sol.vaultAta(w.address, new PublicKey(Object.values(sol.solDep.tokens)[0].mint)).toBase58(),
       balances: await sol.balances(w.address), agents: await Promise.all(agents.map((a) => agentJson(a, w.epoch))),

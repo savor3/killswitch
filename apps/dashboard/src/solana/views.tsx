@@ -507,6 +507,63 @@ function Layer({ n, title, text }: { n: number; title: string; text: string }) {
   );
 }
 
+/** Fund from your own wallet (Phantom): the money stays in Phantom; when an agent's payment needs more than the
+ *  protected wallet holds, the guardian pulls just the shortfall, never more than the daily limit set here and never
+ *  more than Phantom's approval. Remove it any time. */
+function FundFromWallet({ app }: { app: SolApp }) {
+  const list = app.info.funding ?? [];
+  const tokens = Object.values(app.cfg.tokens).filter((t) => t.symbol === "USDC" || t.symbol === "cUSDC");
+  const [form, setForm] = useState(false);
+  const [sym, setSym] = useState(tokens[0]?.symbol ?? "USDC");
+  const [daily, setDaily] = useState("50");
+  const [total, setTotal] = useState("500");
+  const t = tokens.find((x) => x.symbol === sym) ?? tokens[0];
+  const fmtU = (raw: string, d: number) => units(raw, d).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  return (
+    <Set
+      title="Fund from your own wallet"
+      text="Keep your money in Phantom. When an agent pays and the protected wallet doesn't have enough, Killswitch pulls just what's needed from your Phantom, up to a daily limit you set here. Each agent's own caps still apply. Remove it any time."
+    >
+      {list.length > 0 && (
+        <div className="group kvs">
+          {list.map((f) => (
+            <Kv key={f.mint} k={`${f.symbol} from your Phantom`}>
+              <p>
+                up to {fmtU(f.maxPerPeriod, f.decimals)} {f.symbol} a day · used today {fmtU(f.usedThisPeriod, f.decimals)} · approved left {fmtU(f.approved, f.decimals)} · in your Phantom {fmtU(f.sourceBalance, f.decimals)}
+              </p>
+              <Btn kind="ghost" size="sm" disabled={!!app.busy} onClick={() => app.removeFunding(f.symbol)}>Remove</Btn>
+            </Kv>
+          ))}
+        </div>
+      )}
+      {form && t ? (
+        <div className="group kvs">
+          <Kv k="Token">
+            <Seg label="Token" value={sym} onChange={setSym} options={tokens.map((x) => ({ id: x.symbol, label: x.symbol }))} />
+          </Kv>
+          <Kv k="Most per day">
+            <input type="text" inputMode="decimal" value={daily} onChange={(e) => setDaily(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Most per day" /> {sym}
+          </Kv>
+          <Kv k="Total Phantom approves">
+            <input type="text" inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Total approved" /> {sym}
+            <p className="fine">The most that can ever be taken from your Phantom for this, across all days. Approve more again later if it runs out.</p>
+          </Kv>
+          <div className="acts">
+            <Btn kind="ink" size="sm" disabled={!!app.busy || !(Number(daily) > 0) || !(Number(total) > 0)} onClick={async () => { if (await app.setFunding(sym, daily, total)) setForm(false); }}>
+              Approve in Phantom
+            </Btn>
+            <Btn kind="ghost" size="sm" onClick={() => setForm(false)}>Cancel</Btn>
+          </div>
+        </div>
+      ) : (
+        <div className="acts">
+          <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={() => setForm(true)}>{list.length ? "Change or add" : "Fund from Phantom"}</Btn>
+        </div>
+      )}
+    </Set>
+  );
+}
+
 export function switchToBase() {
   localStorage.setItem("ks.network", "base");
   location.hash = "";
@@ -537,6 +594,7 @@ export function SettingsPage({ app }: { app: SolApp }) {
           <Btn kind="ghost" size="sm" onClick={app.disconnect}>Disconnect</Btn>
         </div>
       </Set>
+      <FundFromWallet app={app} />
       <Set title="Guardian" text="It checks every agent payment before it happens. It can pause an agent or co-sign big payments. It can never spend your money or raise a limit.">
         <div className="group kvs">
           <Kv k="Guardian address" mono={info.guardian} />

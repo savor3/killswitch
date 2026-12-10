@@ -6,8 +6,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 // the browser build of Anchor has named exports only (Node gets CommonJS with a default)
 import { AnchorProvider, BN, Program, utils } from "@anchor-lang/core";
 import { Connection, Keypair, PublicKey, Transaction, type TransactionInstruction } from "@solana/web3.js";
-import { TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { KILLSWITCH_SOLANA_IDL, swapRulesPda, vaultPda, walletPda } from "../../../../shared/solana";
+import { TOKEN_PROGRAM_ID, createApproveInstruction, createAssociatedTokenAccountIdempotentInstruction, createRevokeInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
+import { KILLSWITCH_SOLANA_IDL, fundingPda, swapRulesPda, vaultPda, walletPda } from "../../../../shared/solana";
 import { Aurora } from "../aurora";
 import { Logo } from "../brand";
 import { Btn, Identicon, Px, Sq, St, Toasts, Tween, toasts, useDismiss } from "../kit";
@@ -346,6 +346,32 @@ export function SolanaApp() {
     ], `${amount} ${t.symbol} is in your Phantom wallet.`, "Withdrawn");
   };
 
+  /** Fund from your own Phantom: approve the wallet's vault on your account (the total) and set the daily limit, in
+   *  one signature. The money stays in Phantom until a payment needs it. */
+  const setFunding = (symbol: string, daily: string, total: string) => {
+    const t = cfg!.tokens[symbol === "cUSDC" ? "CUSDC" : symbol] ?? Object.values(cfg!.tokens).find((x) => x.symbol === symbol)!;
+    const mint = new PublicKey(t.mint);
+    const w = new PublicKey(wallet);
+    const mine = getAssociatedTokenAddressSync(mint, owner!);
+    return run(`Letting your wallet top up from Phantom (${t.symbol})`, async () => [
+      createAssociatedTokenAccountIdempotentInstruction(owner!, mine, owner!, mint),
+      createApproveInstruction(mine, vaultPda(w), owner!, toRaw(total, t.decimals)),
+      await program!.methods
+        .setFunding(new BN(toRaw(daily, t.decimals).toString()), new BN(86_400))
+        .accounts({ owner: owner!, wallet: w, mint, source: mine } as any)
+        .instruction(),
+    ], `Up to ${daily} ${t.symbol} a day can now come from your Phantom when an agent needs it (${total} ${t.symbol} approved in total).`, "Funding on");
+  };
+  const removeFunding = (symbol: string) => {
+    const t = Object.values(cfg!.tokens).find((x) => x.symbol === symbol)!;
+    const mint = new PublicKey(t.mint);
+    const w = new PublicKey(wallet);
+    return run(`Stopping top-ups from Phantom (${t.symbol})`, async () => [
+      createRevokeInstruction(getAssociatedTokenAddressSync(mint, owner!), owner!),
+      await program!.methods.removeFunding().accounts({ owner: owner!, wallet: w, funding: fundingPda(w, mint) } as any).instruction(),
+    ], `Nothing more can be taken from your Phantom for ${t.symbol}.`, "Funding off");
+  };
+
   async function decide(op: SolOp, approve: boolean) {
     const p = phantom();
     if (!p) return false;
@@ -444,7 +470,7 @@ export function SolanaApp() {
       ? {
           cfg, usdc, owner, info, ops, held, busy, pend, wallets: wallets ?? [], wallet, theme,
           go, ask: setSheet, open: setPanel, decide, agentTx, grant, killAll, withdraw, faucet, createWallet, setWallet, disconnect, setTheme, guardianPaused,
-          grantForApp, declineApp, signText, prices, sol: solTok, run,
+          grantForApp, declineApp, signText, prices, sol: solTok, run, setFunding, removeFunding,
         }
       : null;
     const total = info && cfg ? Object.values(cfg.tokens).reduce((s, t) => s + units(info.balances[t.symbol] ?? "0", t.decimals) * (prices[t.symbol] ?? 0), 0) : null;

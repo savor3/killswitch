@@ -23,6 +23,7 @@ pub const WALLET_SEED: &[u8] = b"wallet";
 pub const VAULT_SEED: &[u8] = b"vault";
 pub const AGENT_SEED: &[u8] = b"agent";
 pub const SWAP_SEED: &[u8] = b"swap";
+pub const FUNDING_SEED: &[u8] = b"funding";
 /// how many tokens an agent may be allowed to buy
 pub const MAX_BUY_MINTS: usize = 4;
 /// Domain tag of the message an agent signs for one swap.
@@ -146,6 +147,69 @@ pub mod killswitch {
             amount,
             ctx.accounts.mint.decimals,
         )
+    }
+
+    /// Fund from the owner's own wallet (Phantom, Solflare…): the owner lets this wallet top itself up from one of
+    /// their own token accounts, at most `max_per_period` every `period` seconds. The owner also approves the wallet's
+    /// vault as that account's delegate (an SPL `approve`, in the same transaction); the money stays in the owner's
+    /// account until a payment needs it.
+    pub fn set_funding(ctx: Context<SetFunding>, max_per_period: u64, period: i64) -> Result<()> {
+        require!(period > 0, KsError::BadPeriod);
+        let f = &mut ctx.accounts.funding;
+        let fresh = f.wallet == Pubkey::default();
+        f.wallet = ctx.accounts.wallet.key();
+        f.mint = ctx.accounts.mint.key();
+        f.source = ctx.accounts.source.key();
+        f.max_per_period = max_per_period;
+        f.period = period;
+        if fresh {
+            f.window_start = 0;
+            f.used = 0;
+        }
+        f.bump = ctx.bumps.funding;
+        emit!(FundingSet { wallet: f.wallet, mint: f.mint, source: f.source, max_per_period, period });
+        Ok(())
+    }
+
+    /// Stop funding from the owner's account (the owner also revokes the approve, in the same transaction).
+    pub fn remove_funding(ctx: Context<RemoveFunding>) -> Result<()> {
+        emit!(FundingRemoved { wallet: ctx.accounts.wallet.key(), mint: ctx.accounts.funding.mint });
+        Ok(())
+    }
+
+    /// Top the wallet up from the owner's own account: only the guardian (when an agent's payment needs it), only
+    /// into this wallet's vault, only up to the limit the owner set for the period, and only as far as the owner's
+    /// approve still allows (the token program checks that). The agent's own caps apply when the money goes out.
+    pub fn fund(ctx: Context<Fund>, amount: u64) -> Result<()> {
+        require!(amount > 0, KsError::ZeroAmount);
+        require_keys_eq!(ctx.accounts.guardian.key(), ctx.accounts.wallet.guardian, KsError::NotGuardian);
+        let now = Clock::get()?.unix_timestamp;
+        let f = &mut ctx.accounts.funding;
+        if now >= f.window_start.saturating_add(f.period) {
+            f.window_start = now;
+            f.used = 0;
+        }
+        let used = f.used.checked_add(amount).ok_or(KsError::FundingLimit)?;
+        require!(used <= f.max_per_period, KsError::FundingLimit);
+        f.used = used;
+        let wallet = ctx.accounts.wallet.key();
+        let seeds: &[&[u8]] = &[VAULT_SEED, wallet.as_ref(), &[ctx.accounts.wallet.vault_bump]];
+        token_interface::transfer_checked(
+            CpiContext::new_with_signer(
+                ctx.accounts.token_program.key(),
+                TransferChecked {
+                    from: ctx.accounts.source.to_account_info(),
+                    mint: ctx.accounts.mint.to_account_info(),
+                    to: ctx.accounts.to.to_account_info(),
+                    authority: ctx.accounts.vault.to_account_info(),
+                },
+                &[seeds],
+            ),
+            amount,
+            ctx.accounts.mint.decimals,
+        )?;
+        emit!(Funded { wallet, mint: f.mint, amount, used_this_period: f.used });
+        Ok(())
     }
 
     /// An agent's payment: `amount` of `mint` from the wallet to `to`. The agent signed the request (the ed25519
@@ -430,6 +494,21 @@ pub struct SwapRules {
     pub bump: u8,
 }
 
+/// Funding from the owner's own token account (see set_funding).
+#[account]
+#[derive(InitSpace)]
+pub struct FundingSource {
+    pub wallet: Pubkey,
+    pub mint: Pubkey,
+    /// the owner's own token account, whose delegate is the wallet's vault
+    pub source: Pubkey,
+    pub max_per_period: u64,
+    pub period: i64,
+    pub window_start: i64,
+    pub used: u64,
+    pub bump: u8,
+}
+
 #[derive(AnchorSerialize, AnchorDeserialize, Clone)]
 pub struct LimitInput {
     pub mint: Pubkey,
@@ -497,6 +576,50 @@ pub struct OwnerWithdraw<'info> {
     #[account(mut, token::mint = mint, token::authority = vault)]
     pub from: InterfaceAccount<'info, TokenAccount>,
     #[account(mut, token::mint = mint)]
+    pub to: InterfaceAccount<'info, TokenAccount>,
+    pub token_program: Interface<'info, TokenInterface>,
+}
+
+#[derive(Accounts)]
+pub struct SetFunding<'info> {
+    #[account(mut)]
+    pub owner: Signer<'info>,
+    #[account(has_one = owner @ KsError::NotOwner)]
+    pub wallet: Account<'info, Wallet>,
+    pub mint: InterfaceAccount<'info, Mint>,
+    /// the owner's own account for this token
+    #[account(token::mint = mint, token::authority = owner)]
+    pub source: InterfaceAccount<'info, TokenAccount>,
+    #[account(init_if_needed, payer = owner, space = 8 + FundingSource::INIT_SPACE, seeds = [FUNDING_SEED, wallet.key().as_ref(), mint.key().as_ref()], bump)]
+    pub funding: Account<'info, FundingSource>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+pub struct RemoveFunding<'info> {
+    #[account(mut)]
+    pub owner: Signer<'info>,
+    #[account(has_one = owner @ KsError::NotOwner)]
+    pub wallet: Account<'info, Wallet>,
+    #[account(mut, close = owner, has_one = wallet, seeds = [FUNDING_SEED, wallet.key().as_ref(), funding.mint.as_ref()], bump = funding.bump)]
+    pub funding: Account<'info, FundingSource>,
+}
+
+#[derive(Accounts)]
+pub struct Fund<'info> {
+    /// the wallet's guardian (checked in the instruction)
+    pub guardian: Signer<'info>,
+    pub wallet: Account<'info, Wallet>,
+    #[account(mut, has_one = wallet, has_one = mint, has_one = source, seeds = [FUNDING_SEED, wallet.key().as_ref(), mint.key().as_ref()], bump = funding.bump)]
+    pub funding: Account<'info, FundingSource>,
+    /// CHECK: the wallet's vault address (no data): the owner's account's delegate, and owner of the wallet's token accounts
+    #[account(seeds = [VAULT_SEED, wallet.key().as_ref()], bump = wallet.vault_bump)]
+    pub vault: UncheckedAccount<'info>,
+    pub mint: InterfaceAccount<'info, Mint>,
+    #[account(mut, token::mint = mint)]
+    pub source: InterfaceAccount<'info, TokenAccount>,
+    /// into this wallet only
+    #[account(mut, token::mint = mint, token::authority = vault)]
     pub to: InterfaceAccount<'info, TokenAccount>,
     pub token_program: Interface<'info, TokenInterface>,
 }
@@ -589,6 +712,12 @@ pub struct SwapRulesSet { pub wallet: Pubkey, pub agent_id: [u8; 32], pub dex_pr
 #[event]
 pub struct AgentSwapped { pub wallet: Pubkey, pub agent_id: [u8; 32], pub in_mint: Pubkey, pub out_mint: Pubkey, pub spent: u64, pub got: u64, pub nonce: u64, pub cosigned: bool, pub submitter: Pubkey }
 #[event]
+pub struct FundingSet { pub wallet: Pubkey, pub mint: Pubkey, pub source: Pubkey, pub max_per_period: u64, pub period: i64 }
+#[event]
+pub struct FundingRemoved { pub wallet: Pubkey, pub mint: Pubkey }
+#[event]
+pub struct Funded { pub wallet: Pubkey, pub mint: Pubkey, pub amount: u64, pub used_this_period: u64 }
+#[event]
 pub struct AgentPaid { pub wallet: Pubkey, pub agent_id: [u8; 32], pub mint: Pubkey, pub to: Pubkey, pub amount: u64, pub nonce: u64, pub cosigned: bool, pub submitter: Pubkey }
 
 // ------------------------------------------------------------------ errors
@@ -644,4 +773,8 @@ pub enum KsError {
     SwapTamper,
     #[msg("this agent may only swap (trading or auto-buy), not send payments")]
     SwapAgentCannotPay,
+    #[msg("only the wallet's guardian can do this")]
+    NotGuardian,
+    #[msg("over the funding limit the owner set for this period")]
+    FundingLimit,
 }

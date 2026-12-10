@@ -144,8 +144,11 @@ export async function submit(input: SolSubmitInput): Promise<SolResult> {
   const limit = agent.limits.find((l) => l.mint.equals(mint));
   const needsCosign = !!limit && amount > limit.cosignAbove;
 
+  // ---- the wallet is short but the owner lets it top up from their own wallet: the shortfall, pulled just before
+  // paying (simulated together, so the agent's caps are checked as if the money were there)
+  const top = await topUpFor(walletKey, mint, amount);
   // ---- simulate against the program (with the guardian's signature where the line needs it)
-  const sim = await sol.simulate(req, needsCosign);
+  const sim = await sol.simulate(req, needsCosign, top ?? undefined);
   if (!sim.ok) return blocked(id, wallet, agent, amount, mint, recipientOwner ?? to, sim);
 
   const signals = await scoreOp({ wallet, agent, agentHex, mint, amount, recipientOwner, recipient: to, intent });
@@ -185,9 +188,24 @@ const hostOf = (url: string) => {
   }
 };
 
+/** What to pull from the owner's own wallet so the wallet can pay `amount` (null: it has enough, or can't top up). */
+async function topUpFor(wallet: PublicKey, mint: PublicKey, amount: bigint): Promise<{ source: PublicKey; amount: bigint } | null> {
+  const have = await sol.tokenBalance(sol.vaultAta(wallet, mint));
+  if (have >= amount) return null;
+  const f = await sol.readFunding(wallet, mint);
+  const short = amount - have;
+  return f && f.available >= short ? { source: f.source, amount: short } : null;
+}
+
 /** Pays. `seller`: an x402 payment's real recipient (the money itself goes to the agent's account, to pay them). */
 async function execute(id: string, req: sol.TransferRequest, cosign: boolean, verdict: string, reasons: string[], llm?: LlmReview | null, seller?: PublicKey | null): Promise<SolResult> {
   try {
+    // short of money and the owner lets the wallet top up from their own wallet: the guardian pulls the shortfall
+    const top = await topUpFor(req.wallet, req.mint, req.amount);
+    if (top) {
+      const ftx = await sol.submitFund(req.wallet, req.mint, top.source, top.amount);
+      reasons = [...reasons, `topped up ${sol.fmt(req.mint, top.amount)} from the owner's own wallet (tx ${ftx.slice(0, 8)}…)`];
+    }
     const tx = await sol.submitTransfer(req, cosign);
     const who = seller ?? (await sol.tokenAccountOwner(req.to)) ?? req.to;
     store.addRecipient(req.wallet.toBase58(), who.toBase58());
