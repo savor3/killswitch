@@ -12,6 +12,7 @@ import * as store from "./store.js";
 import { keystoreReady } from "../keystore.js";
 import { mountSolanaRemote } from "./remote.js";
 import { mountStaking, stakingProgram } from "./staking.js";
+import { mountCases } from "./cases.js";
 
 const send = (c: any, v: unknown, status = 200) =>
   c.body(JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x instanceof PublicKey ? x.toBase58() : x)), status, { "content-type": "application/json" });
@@ -53,6 +54,7 @@ export function mountSolana(app: Hono) {
     }),
   );
   mountStaking(app, send);
+  mountCases(app, send);
 
   app.get("/v1/sol/wallets", async (c) => send(c, { wallets: (await sol.listWallets(key(c.req.query("owner") ?? "", "owner"))).map((w) => w.toBase58()) }));
 

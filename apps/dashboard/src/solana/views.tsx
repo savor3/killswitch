@@ -8,6 +8,7 @@ import { Icon, agentState, dayKey, dayLabel, num, opState, plural, until, usd, w
 import { Kv, Steps } from "../pages";
 import { vaultPda } from "../../../../shared/solana";
 import { PublicKey } from "@solana/web3.js";
+import { GuardianBadge, LossReports, ReportLoss } from "./guardian";
 import { KINDS, SOL_EXPLORER, kindOf, opWhat, shortSol, units, type AgentKind, type ConnectReq, type GrantForm, type SolAgent, type SolApp, type SolOp, type Theme } from "./types";
 
 /** The hosted connector for claude.ai and ChatGPT on Solana. */
@@ -225,6 +226,7 @@ export function HomePage({ app }: { app: SolApp }) {
           <St s={tone}>{label}</St>
           <h2>{headline}</h2>
           <p>{sub}</p>
+          <GuardianBadge app={app} />
           {held.length > 0 && (
             <div className="acts">
               <Btn kind="red" size="sm" arrow="↓" className="down" onClick={() => document.getElementById("approvals")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
@@ -520,6 +522,11 @@ function FundFromWallet({ app }: { app: SolApp }) {
   const [total, setTotal] = useState("500");
   const t = tokens.find((x) => x.symbol === sym) ?? tokens[0];
   const fmtU = (raw: string, d: number) => units(raw, d).toLocaleString("en-US", { maximumFractionDigits: 2 });
+  const fromLogin = (f: { sourceOwner: string | null }) => !f.sourceOwner || f.sourceOwner === app.owner.toBase58();
+  const whoOf = (f: { sourceOwner: string | null }) => (fromLogin(f) ? "your login wallet" : `your Solflare (${shortSol(f.sourceOwner!)})`);
+  // the token already has a source: setting another one replaces it (one wallet per token)
+  const current = t ? list.find((f) => f.mint === t.mint) : undefined;
+  const replaces = current ? { symbol: current.symbol, who: whoOf(current) } : null;
   return (
     <Set
       title="Fund from your own wallet"
@@ -528,7 +535,7 @@ function FundFromWallet({ app }: { app: SolApp }) {
       {list.length > 0 && (
         <div className="group kvs">
           {list.map((f) => (
-            <Kv key={f.mint} k={`${f.symbol} from ${!f.sourceOwner || f.sourceOwner === app.owner.toBase58() ? "your login wallet" : `your Solflare (${shortSol(f.sourceOwner)})`}`}>
+            <Kv key={f.mint} k={`${f.symbol} from ${whoOf(f)}`}>
               <p>
                 up to {fmtU(f.maxPerPeriod, f.decimals)} {f.symbol} a day · used today {fmtU(f.usedThisPeriod, f.decimals)} · approved left {fmtU(f.approved, f.decimals)} · in your wallet {fmtU(f.sourceBalance, f.decimals)}
               </p>
@@ -538,28 +545,45 @@ function FundFromWallet({ app }: { app: SolApp }) {
         </div>
       )}
       {form && t ? (
-        <div className="group kvs">
-          <Kv k="From">
-            <Seg label="From" value={from} onChange={setFrom} options={[{ id: "login", label: "Your login wallet" }, { id: "solflare", label: "Solflare" }]} />
-            {from === "solflare" && <p className="fine">A second wallet of yours, like Coinbase next to MetaMask on Base. Solflare signs first (approving its own account), then your login wallet confirms. Set Solflare to Devnet.</p>}
-          </Kv>
-          <Kv k="Token">
-            <Seg label="Token" value={sym} onChange={setSym} options={tokens.map((x) => ({ id: x.symbol, label: x.symbol }))} />
-          </Kv>
-          <Kv k="Most per day">
-            <input type="text" inputMode="decimal" value={daily} onChange={(e) => setDaily(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Most per day" /> {sym}
-          </Kv>
-          <Kv k="Total your wallet approves">
-            <input type="text" inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Total approved" /> {sym}
-            <p className="fine">The most that can ever be taken from your wallet for this, across all days. Approve more again later if it runs out.</p>
-          </Kv>
+        <>
+          <div className="group kvs">
+            <Kv k="From">
+              <Seg label="From" value={from} onChange={setFrom} options={[{ id: "login", label: "Your login wallet" }, { id: "solflare", label: "Solflare" }]} />
+            </Kv>
+            <Kv k="Token">
+              <Seg label="Token" value={sym} onChange={setSym} options={tokens.map((x) => ({ id: x.symbol, label: x.symbol }))} />
+            </Kv>
+            <Kv k="Most per day">
+              <span>
+                <input type="text" inputMode="decimal" value={daily} onChange={(e) => setDaily(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Most per day" /> {sym}
+              </span>
+            </Kv>
+            <Kv k="Total approved">
+              <span>
+                <input type="text" inputMode="decimal" value={total} onChange={(e) => setTotal(e.target.value.replace(/[^0-9.]/g, ""))} style={{ width: "8em" }} aria-label="Total approved" /> {sym}
+              </span>
+            </Kv>
+          </div>
+          {from === "solflare" && (
+            <p className="fine">
+              Solflare is a second wallet of yours, like Coinbase next to MetaMask on Base. Solflare signs first (approving its own account), then your login
+              wallet confirms. Set Solflare to Devnet first.
+            </p>
+          )}
+          <p className="fine">"Total approved" is the most that can ever be taken from that wallet for this, across all days. Approve more again later if it runs out.</p>
+          {replaces && (
+            <p className="fine">
+              <b>This replaces</b> your current {replaces.symbol} source (from {replaces.who}): one wallet per token. Remove it first if you'd like its approval
+              revoked too.
+            </p>
+          )}
           <div className="acts">
             <Btn kind="ink" size="sm" disabled={!!app.busy || !(Number(daily) > 0) || !(Number(total) > 0)} onClick={async () => { if (await app.setFunding(sym, daily, total, from)) setForm(false); }}>
               {from === "solflare" ? "Approve in Solflare" : "Approve in your wallet"}
             </Btn>
             <Btn kind="ghost" size="sm" onClick={() => setForm(false)}>Cancel</Btn>
           </div>
-        </div>
+        </>
       ) : (
         <div className="acts">
           <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={() => setForm(true)}>{list.length ? "Change or add" : "Fund from your wallet"}</Btn>
@@ -603,6 +627,7 @@ export function SettingsPage({ app }: { app: SolApp }) {
       <Set title="Guardian" text="It checks every agent payment before it happens. It can pause an agent or co-sign big payments. It can never spend your money or raise a limit.">
         <div className="group kvs">
           <Kv k="Guardian address" mono={info.guardian} />
+          <Kv k="Bond"><GuardianBadge app={app} /></Kv>
           <Kv k="Checks">
             <p>Rules, simulation and AI review</p>
           </Kv>
@@ -611,6 +636,7 @@ export function SettingsPage({ app }: { app: SolApp }) {
           </Kv>
         </div>
       </Set>
+      <LossReports app={app} />
       <Set
         title="Connected AI apps"
         text="Assistants that use your wallet through a link (claude.ai, ChatGPT), each through its own agent with its own limits. Disconnecting cuts it off at once and destroys its key."
@@ -1381,6 +1407,7 @@ function OpPanel({ app, open, id, onClose }: { app: SolApp; open: boolean; id: s
       }
     >
       {op && <OpStory app={app} op={op} />}
+      {op && op.source !== "bypass" && <ReportLoss app={app} op={op} />}
     </Drawer>
   );
 }
