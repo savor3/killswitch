@@ -1,6 +1,7 @@
 // Everything that opens over the page: the dialogs (new agent, connect it, stop all, approve, remove, resume,
 // deposit, withdraw) and the two detail drawers (one operation, one agent). Each stays mounted while it plays
 // its way out, showing the last thing it was opened with.
+import { ReportLoss } from "./guardian";
 import { useEffect, useState, type ReactNode } from "react";
 import type { Hex } from "viem";
 import type { App, ConnectAppRequest, Created, GrantForm, Panel, Sheet } from "./App";
@@ -789,6 +790,7 @@ function OpPanel({ app, open, id, onClose }: { app: App; open: boolean; id: stri
       }
     >
       {op && <OpStory app={app} op={op} />}
+      {op && <ReportLoss app={app} op={op} />}
     </Drawer>
   );
 }

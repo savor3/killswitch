@@ -27,6 +27,8 @@ type State = {
   totalStaked: bigint; rate: bigint; periodFinish: number; unstakeDelay: number;
   bond: bigint; bondAmount: bigint; approved: boolean; exitReadyAt: number; openCases: number; active: boolean;
   openToAll: boolean; withdrawDelay: number; cases: { id: number; bps: number; executableAt: number; status: number; evidence: string }[];
+  /** the guardian that protects the owner's wallets (Killswitch's): its bond, and whether it's active */
+  gBond: bigint; gActive: boolean;
 };
 
 const K = (v: bigint) => `${Number(formatUnits(v, 18)).toLocaleString("en-US", { maximumFractionDigits: 4 })} KILL`;
@@ -56,6 +58,8 @@ export function StakingPage({ app }: { app: App }) {
         rd(REGISTRY, GuardianRegistryAbi, "guardians", [me]), rd(REGISTRY, GuardianRegistryAbi, "bondAmount"), rd(REGISTRY, GuardianRegistryAbi, "isActive", [me]),
         rd(REGISTRY, GuardianRegistryAbi, "openToAll"), rd(REGISTRY, GuardianRegistryAbi, "withdrawDelay"), rd(SLASHER, MultisigSlasherAbi, "casesCount"),
       ]);
+      const G = cfg.guardian as Address;
+      const [gq, gActive] = await Promise.all([rd(REGISTRY, GuardianRegistryAbi, "guardians", [G]), rd(REGISTRY, GuardianRegistryAbi, "isActive", [G])]);
       const cases: State["cases"] = [];
       for (let i = 0; i < Number(nCases); i++) {
         const c = await rd(SLASHER, MultisigSlasherAbi, "cases", [BigInt(i)]);
@@ -64,6 +68,7 @@ export function StakingPage({ app }: { app: App }) {
       setS({
         wallet, staked, earned, pending: pend[0], readyAt: Number(pend[1]), totalStaked, rate, periodFinish: Number(periodFinish), unstakeDelay: Number(unstakeDelay),
         bond: g[0], exitReadyAt: Number(g[1]), approved: g[2], openCases: Number(g[3]), bondAmount, active, openToAll, withdrawDelay: Number(withdrawDelay), cases,
+        gBond: gq[0], gActive,
       });
       setErr("");
     } catch (e: any) {
@@ -163,40 +168,35 @@ export function StakingPage({ app }: { app: App }) {
       </Card>
 
       <Card
-        title="Guardian bond"
-        text={`A guardian locks a bond of ${K(s.bondAmount)} to be listed as active. If it approves something it shouldn't, part of the bond can be taken (slashing), after a case it can answer. Leaving: ask, wait ${dur(s.withdrawDelay)}, withdraw; not while a case is open.`}
+        title="Guardian protecting your wallet"
+        text="Every agent payment is checked by the Killswitch guardian before it happens. It has KILL locked as a safety deposit: if it lets through a payment it should have stopped and you lose money, report it on the payment in Activity, and you're repaid from this bond."
       >
         <div className="group kvs">
-          <Row k="Status">
-            <St s={s.active ? "ok" : s.exitReadyAt ? "hold" : "off"}>
-              {s.active ? "Active guardian" : s.exitReadyAt ? "Leaving" : s.bond > 0n ? "Bonded, not active" : "Not a guardian"}
-            </St>
+          <Row k="Guardian">Killswitch guardian · {short(cfg.guardian)}</Row>
+          <Row k="Bond">
+            <St s={s.gActive ? "ok" : "off"}>{s.gActive ? `${K(s.gBond)} · active` : `${K(s.gBond)} · not active`}</St>
           </Row>
-          <Row k="Allowed to bond">{s.openToAll ? "anyone can" : s.approved ? "yes (approved)" : "no: only approved guardians"}</Row>
-          <Row k="Your bond">{K(s.bond)} of {K(s.bondAmount)}</Row>
-          {s.exitReadyAt > 0 && (
-            <Row k="Leaving">
-              {s.openCases > 0 ? "on hold: a case is open" : bondReady ? "ready" : `ready in ${wait(s.exitReadyAt, now)}`}
-              <Btn kind="ghost" size="sm" disabled={!!app.busy || !bondReady || s.openCases > 0} onClick={withdrawBond}>Withdraw bond</Btn>
-            </Row>
-          )}
-          {s.cases.map((c) => (
-            <Row key={c.id} k={`Case #${c.id}`}>
-              {["", "open", "dropped", "carried out"][c.status]} · {c.bps / 100}% of the bond
-              {c.status === 1 ? ` · ${now >= c.executableAt ? "can be carried out now" : `window ends in ${wait(c.executableAt, now)}`}` : ""}
-            </Row>
-          ))}
         </div>
-        <div className="acts">
-          {!s.exitReadyAt && s.bond < s.bondAmount && (
-            <Btn kind="ink" size="sm" disabled={!!app.busy || !(s.openToAll || s.approved) || s.bondAmount - s.bond > s.wallet} onClick={bond}>
-              Bond {K(s.bondAmount - s.bond)}
-            </Btn>
-          )}
-          {s.bond > 0n && !s.exitReadyAt && <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={exit}>Leave as guardian</Btn>}
-        </div>
-        {!s.openToAll && !s.approved && <p className="fine">On testnet, ask the Killswitch team to approve your address ({short(me)}) to try bonding.</p>}
       </Card>
+      {(s.bond > 0n || s.exitReadyAt > 0) && (
+        // only someone who bonded as a guardian themselves (in a test) sees this, to take their bond back
+        <Card title="Your own guardian bond" text={`You locked KILL as a guardian yourself. Leaving: ask, wait ${dur(s.withdrawDelay)}, withdraw; not while a case is open.`}>
+          <div className="group kvs">
+            <Row k="Your bond">{K(s.bond)} of {K(s.bondAmount)}</Row>
+            {s.exitReadyAt > 0 && (
+              <Row k="Leaving">
+                {s.openCases > 0 ? "on hold: a case is open" : bondReady ? "ready" : `ready in ${wait(s.exitReadyAt, now)}`}
+                <Btn kind="ghost" size="sm" disabled={!!app.busy || !bondReady || s.openCases > 0} onClick={withdrawBond}>Withdraw bond</Btn>
+              </Row>
+            )}
+          </div>
+          {!s.exitReadyAt && (
+            <div className="acts">
+              <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={exit}>Leave as guardian</Btn>
+            </div>
+          )}
+        </Card>
+      )}
     </Page>
   );
 }

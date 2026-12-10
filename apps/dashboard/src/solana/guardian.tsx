@@ -149,6 +149,12 @@ export function LossReports({ app }: { app: SolApp }) {
   );
 }
 
+/** A report or case, as a block: its line, the owner's words, the inputs, the buttons (rows of a key-value table squeeze these). */
+const ROW = { display: "grid", gap: 8, padding: "14px 0", borderTop: "1px solid var(--line)" } as const;
+const HEAD = { display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 12, flexWrap: "wrap" } as const;
+const FIELDS = { display: "flex", flexWrap: "wrap", gap: "10px 24px" } as const;
+const FIELD = { display: "grid", gap: 4 } as const;
+
 function TeamCases({ app, g, reports, reload, amountText }: { app: SolApp; g: GuardianInfo; reports: Report[]; reload: () => void; amountText: (r: Report) => string }) {
   const program = useMemo(() => {
     const dummy = { publicKey: PublicKey.default, signTransaction: async (t: any) => t, signAllTransactions: async (t: any) => t };
@@ -212,34 +218,41 @@ function TeamCases({ app, g, reports, reload, amountText }: { app: SolApp; g: Gu
       </div>
       <div>
         {waiting.length === 0 && open.length === 0 && <p className="fine">No reports waiting.</p>}
-        {waiting.length > 0 && (
-          <div className="group kvs">
-            {waiting.map((r) => (
-              <Kv key={r.id} k={`${amountText(r)} · ${shortSol(r.owner)} · ${ago(r.created_at)}`}>
-                <p>“{r.text}”</p>
-                <span>
-                  take <input type="text" inputMode="decimal" value={pct[r.id] ?? "10"} onChange={(e) => setPct({ ...pct, [r.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: "4em" }} aria-label="Percent of the bond" />% of the bond,
-                  repay up to <input type="text" inputMode="decimal" value={kill[r.id] ?? String(usdOf(r) * KILL_PER_USD)} onChange={(e) => setKill({ ...kill, [r.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: "7em" }} aria-label="Loss in KILL" /> KILL
-                </span>
-                <span className="acts">
-                  <Btn kind="ink" size="sm" disabled={!!app.busy} onClick={() => openCase(r)}>Open case</Btn>
-                  <Btn kind="ghost" size="sm" disabled={!!app.busy} onClick={() => decline(r)}>Decline</Btn>
-                </span>
-              </Kv>
-            ))}
+        {waiting.map((r) => (
+          <div key={r.id} style={ROW}>
+            <div style={HEAD}>
+              <b>{amountText(r)} · {shortSol(r.owner)}</b>
+              <span className="lbl">{ago(r.created_at)}</span>
+            </div>
+            <p>“{r.text}”</p>
+            <div style={FIELDS}>
+              <label style={FIELD}>
+                <span className="lbl">Take from the bond</span>
+                <span><input type="text" inputMode="decimal" value={pct[r.id] ?? "10"} onChange={(e) => setPct({ ...pct, [r.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: "5em" }} aria-label="Percent of the bond" /> %</span>
+              </label>
+              <label style={FIELD}>
+                <span className="lbl">Repay the owner up to</span>
+                <span><input type="text" inputMode="decimal" value={kill[r.id] ?? String(usdOf(r) * KILL_PER_USD)} onChange={(e) => setKill({ ...kill, [r.id]: e.target.value.replace(/[^0-9.]/g, "") })} style={{ width: "8em" }} aria-label="Loss in KILL" /> KILL</span>
+              </label>
+            </div>
+            <div className="acts">
+              <Btn kind="ink" size="sm" disabled={!!app.busy} onClick={() => openCase(r)}>Open case</Btn>
+              <Btn kind="ghost" size="sm" disabled={!!app.busy} onClick={() => decline(r)}>Decline</Btn>
+            </div>
           </div>
-        )}
-        {open.length > 0 && (
-          <div className="group kvs">
-            {open.map((r) => (
-              <Kv key={r.id} k={`Case #${r.case_id} · ${amountText(r)} · ${shortSol(r.owner)}`}>
-                <p>{reportLine(r, now)}</p>
-                <Btn kind="ghost" size="sm" disabled={!!app.busy || (r.executable_at ?? 0) <= now} onClick={() => drop(r)}>Drop</Btn>
-              </Kv>
-            ))}
+        ))}
+        {open.map((r) => (
+          <div key={r.id} style={ROW}>
+            <div style={HEAD}>
+              <b>Case #{r.case_id} · {amountText(r)} · {shortSol(r.owner)}</b>
+              <St s="hold">Case open</St>
+            </div>
+            <p className="fine">{reportLine(r, now)}</p>
+            <div className="acts">
+              <Btn kind="ghost" size="sm" disabled={!!app.busy || (r.executable_at ?? 0) <= now} onClick={() => drop(r)}>Drop case</Btn>
+            </div>
           </div>
-        )}
-        {done.length > 0 && (
+        ))}        {done.length > 0 && (
           <div className="group kvs">
             {done.map((r) => (
               <Kv key={r.id} k={`${r.case_id != null ? `Case #${r.case_id} · ` : ""}${amountText(r)} · ${shortSol(r.owner)}`}>

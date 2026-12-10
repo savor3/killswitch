@@ -10,6 +10,7 @@ import { Btn, Empty, St } from "../kit";
 import { Kv as Row } from "../pages";
 import { api } from "../lib";
 import { shortSol, toRaw, type SolApp } from "./types";
+import { useGuardian } from "./guardian";
 
 type State = {
   programId: string; mint: string; decimals: number; pool: string; registry: string; poolVault: string; bondVault: string; now: number;
@@ -32,6 +33,7 @@ export function SolStakingPage({ app }: { app: SolApp }) {
   const [now, setNow] = useState(Math.floor(Date.now() / 1000));
   const [stakeAmt, setStakeAmt] = useState("1000");
   const [unstakeAmt, setUnstakeAmt] = useState("");
+  const g = useGuardian(app);
   const program = useMemo(() => {
     if (!app.cfg.staking) return null;
     const dummy = { publicKey: PublicKey.default, signTransaction: async (t: any) => t, signAllTransactions: async (t: any) => t };
@@ -149,40 +151,35 @@ export function SolStakingPage({ app }: { app: SolApp }) {
       </Card>
 
       <Card
-        title="Guardian bond"
-        text={`A guardian locks a bond of ${K(bondAmount)} to be listed as active. If it approves something it shouldn't, part of the bond can be taken (slashing), after a case it can answer. Leaving: ask, wait ${dur(s.withdrawDelay)}, withdraw; not while a case is open.`}
+        title="Guardian protecting your wallet"
+        text="Every agent payment is checked by the Killswitch guardian before it happens. It has KILL locked as a safety deposit: if it lets through a payment it should have stopped and you lose money, report it on the payment in Activity, and you're repaid from this bond."
       >
         <div className="group kvs">
-          <Row k="Status">
-            <St s={s.active ? "ok" : s.exitReadyAt ? "hold" : "off"}>
-              {s.active ? "Active guardian" : s.exitReadyAt ? "Leaving" : bond > 0n ? "Bonded, not active" : "Not a guardian"}
-            </St>
+          <Row k="Guardian">Killswitch guardian{g?.guardian ? ` · ${shortSol(g.guardian)}` : ""}</Row>
+          <Row k="Bond">
+            {g ? <St s={g.active ? "ok" : "off"}>{`${K(g.bond)} · ${g.active ? "active" : "not active"}`}</St> : "…"}
           </Row>
-          <Row k="Allowed to bond">{s.openToAll ? "anyone can" : s.approved ? "yes (approved)" : "no: only approved guardians"}</Row>
-          <Row k="Your bond">{K(bond)} of {K(bondAmount)}</Row>
-          {s.exitReadyAt > 0 && (
-            <Row k="Leaving">
-              {s.openCases > 0 ? "on hold: a case is open" : bondReady ? "ready" : `ready in ${wait(s.exitReadyAt, now)}`}
-              <Btn kind="ghost" size="sm" disabled={!!app.busy || !bondReady || s.openCases > 0} onClick={withdrawBond}>Withdraw bond</Btn>
-            </Row>
-          )}
-          {s.cases.map((c) => (
-            <Row key={c.id} k={`Case #${c.id}`}>
-              {["", "open", "dropped", "carried out"][c.status]} · {c.bps / 100}% of the bond
-              {c.status === 1 ? ` · ${now >= c.executableAt ? "can be carried out now" : `window ends in ${wait(c.executableAt, now)}`}` : ""}
-            </Row>
-          ))}
         </div>
-        <div className="acts">
-          {!s.exitReadyAt && bond < bondAmount && (
-            <Btn kind="ink" size="sm" disabled={!!app.busy || !(s.openToAll || s.approved) || bondAmount - bond > wallet} onClick={doBond}>
-              Bond {K(bondAmount - bond)}
-            </Btn>
-          )}
-          {bond > 0n && !s.exitReadyAt && <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={exit}>Leave as guardian</Btn>}
-        </div>
-        {!s.openToAll && !s.approved && <p className="fine">On devnet, ask the Killswitch team to approve your wallet address ({shortSol(me.toBase58())}) to try bonding.</p>}
       </Card>
+      {(bond > 0n || s.exitReadyAt > 0) && (
+        // only someone who bonded as a guardian themselves (in a test) sees this, to take their bond back
+        <Card title="Your own guardian bond" text={`You locked KILL as a guardian yourself. Leaving: ask, wait ${dur(s.withdrawDelay)}, withdraw; not while a case is open.`}>
+          <div className="group kvs">
+            <Row k="Your bond">{K(bond)} of {K(bondAmount)}</Row>
+            {s.exitReadyAt > 0 && (
+              <Row k="Leaving">
+                {s.openCases > 0 ? "on hold: a case is open" : bondReady ? "ready" : `ready in ${wait(s.exitReadyAt, now)}`}
+                <Btn kind="ghost" size="sm" disabled={!!app.busy || !bondReady || s.openCases > 0} onClick={withdrawBond}>Withdraw bond</Btn>
+              </Row>
+            )}
+          </div>
+          {!s.exitReadyAt && (
+            <div className="acts">
+              <Btn kind="grey" size="sm" disabled={!!app.busy} onClick={exit}>Leave as guardian</Btn>
+            </div>
+          )}
+        </Card>
+      )}
     </Page>
   );
 }

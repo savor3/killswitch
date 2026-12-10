@@ -14,6 +14,7 @@ import { bus, ClientError, decide, submit } from "./guardian.js";
 import { llmEnabled } from "./llm.js";
 import { startWatcher } from "./watcher.js";
 import { mountRemote } from "./remote.js";
+import { mountCases } from "./cases.js";
 import * as funding from "./funding.js";
 
 const { dep } = chain;
@@ -229,6 +230,7 @@ app.get("/v1/stream", (c) => {
 
 // The hosted MCP server and its OAuth sign-in (claude.ai, ChatGPT): see remote.ts.
 mountRemote(app);
+mountCases(app, send); // guardian loss reports and cases (Base)
 // A background failure (an RPC that rate-limits, a dropped connection) is logged; it must never take the relay down.
 process.on("unhandledRejection", (e: any) => console.error("[relay] unhandled rejection:", e?.message ?? e));
 process.on("uncaughtException", (e: any) => console.error("[relay] uncaught exception:", e?.message ?? e));

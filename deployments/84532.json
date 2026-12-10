@@ -20,6 +20,12 @@
       "decimals": 6
     }
   },
+  "bonds": {
+    "_note": "$KILL guardian bonds (token/staking-testnet.json): GuardianRegistry + MultisigSlasher; the Killswitch guardian is bonded; slasher owner = the team (one wallet on testnet, a Safe on mainnet)",
+    "kill": "0xd0a522b7b556c7a47dbec2487abbfc6571db6475",
+    "registry": "0xbd18c13a3542c579c813d4311ebfa7abd9506255",
+    "slasher": "0x47a8bfb20d25c925f0fe717f1db5b5bf49645344"
+  },
   "deployedAt": 68533690,
   "previousFactories": [
     {

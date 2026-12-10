@@ -1,5 +1,6 @@
 // The four pages and the first run. Home leads with where things stand and what needs you; Agents and Activity
 // are lists you open into the detail drawer; Settings is grouped rows.
+import { GuardianBadge, LossReports } from "./guardian";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPublicClient, encodeAbiParameters, encodeFunctionData, getAddress, http, keccak256, parseUnits, toHex, type Address, type Hex } from "viem";
 import {
@@ -222,6 +223,7 @@ export function HomePage({ app }: { app: App }) {
           <St s={tone}>{label}</St>
           <h2>{headline}</h2>
           <p>{sub}</p>
+          <GuardianBadge app={app} />
           {held.length > 0 && (
             <div className="acts">
               <Btn kind="red" size="sm" arrow="↓" className="down" onClick={() => document.getElementById("approvals")?.scrollIntoView({ behavior: "smooth", block: "start" })}>
@@ -519,6 +521,7 @@ export function SettingsPage({ app }: { app: App }) {
       <Set title="Guardian" text="It checks every agent action before it happens. It can pause an agent or add an extra check on big payments. It can never spend your money or raise a limit.">
         <div className="group kvs">
           <Kv k="Guardian address" mono={info.guardian} />
+          <Kv k="Bond"><GuardianBadge app={app} /></Kv>
           <Kv k="Checks">
             <p>{cfg.llm ? "Rules, simulation and AI review" : "Rules and simulation"}</p>
           </Kv>
@@ -527,6 +530,7 @@ export function SettingsPage({ app }: { app: App }) {
           </Kv>
         </div>
       </Set>
+      <LossReports app={app} />
       <Set
         title="Connected AI apps"
         text="Assistants that use your wallet through a link (claude.ai, ChatGPT and others), each through its own agent with its own limits. Disconnecting cuts it off at once and destroys its key."
